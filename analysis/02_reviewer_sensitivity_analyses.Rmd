@@ -1,0 +1,227 @@
+---
+title: "RE-SPEECH: reviewer-requested sensitivity analyses"
+author: "Mario Sousa"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+---
+
+```{r setup}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 8, fig.height = 5)
+set.seed(1234)
+library(dplyr)
+library(tidyr)
+library(readr)
+library(ggplot2)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(emmeans)
+library(here)
+
+source(here("R", "functions.R"))
+table_dir <- here("results", "tables")
+figure_dir <- here("results", "figures")
+model_dir <- here("results", "models")
+
+data <- read_csv(here("data", "re_speech_analysis.csv"), show_col_types = FALSE) %>%
+  standardize_analysis_data()
+experimental <- experimental_data(data)
+```
+
+# Hemisphere testing order
+
+The main question is not merely whether assessment order has a main effect. The direct test is whether the left–right CDI difference changes according to which hemisphere was assessed first.
+
+```{r derive-order}
+testing_sequence <- derive_testing_sequence(experimental)
+order_data <- experimental %>%
+  left_join(testing_sequence, by = "subject_id") %>%
+  mutate(
+    condition_order = as.numeric(condition),
+    condition_order_z = as.numeric(scale(condition_order))
+  )
+
+testing_sequence %>% count(testing_sequence)
+write_csv(testing_sequence, file.path(table_dir, "Table_S_testing_order_by_participant.csv"))
+```
+
+## Direct interaction model
+
+Condition is retained because CDI changes strongly across stimulation conditions and the balance of usable condition observations can differ. The coefficient for `sideRIGHT:testing_sequenceRIGHT_FIRST` is the direct test of whether hemispheric asymmetry depends on assessment sequence.
+
+```{r order-model}
+order_formula <- globalscore ~
+  condition + side * testing_sequence + order +
+  contralateral_chargeperpulse + (1 | subject_id)
+
+order_model <- fit_complete_case_lmer(order_formula, order_data, reml = TRUE)
+summary(order_model)
+car::Anova(order_model, type = 3)
+
+order_fixed <- tidy(order_model, effects = "fixed", conf.int = TRUE)
+interaction_result <- order_fixed %>%
+  filter(grepl("side.*:testing_sequence|testing_sequence.*:side", term))
+interaction_result
+
+order_emm <- emmeans(order_model, ~ side | testing_sequence)
+order_side_contrasts <- contrast(order_emm, method = "revpairwise", adjust = "holm")
+order_emm
+order_side_contrasts
+
+safe_write_xlsx(
+  list(
+    fixed_effects = order_fixed,
+    interaction = interaction_result,
+    estimated_means = as.data.frame(order_emm),
+    side_contrasts = as.data.frame(order_side_contrasts),
+    sample = model_sample(order_model)
+  ),
+  file.path(table_dir, "Table_S_hemisphere_by_testing_order.xlsx")
+)
+saveRDS(order_model, file.path(model_dir, "hemisphere_testing_order_model.rds"))
+```
+
+## Participant-level visualization
+
+```{r order-figure}
+participant_side_means <- order_data %>%
+  group_by(subject_id, testing_sequence, side) %>%
+  summarise(mean_cdi = mean(globalscore, na.rm = TRUE), .groups = "drop")
+
+p_order <- ggplot(participant_side_means,
+                  aes(side, mean_cdi, group = subject_id)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey65") +
+  geom_line(alpha = .4, colour = "grey45") +
+  geom_point(aes(colour = side), size = 2) +
+  facet_wrap(~ testing_sequence) +
+  scale_colour_manual(values = c(LEFT = "#2C7FB8", RIGHT = "#C44E52")) +
+  labs(x = "Stimulated hemisphere", y = "Mean CDI across conditions (%)") +
+  theme_classic() +
+  theme(legend.position = "none")
+
+p_order
+ggsave(file.path(figure_dir, "Figure_S_hemisphere_by_testing_order.png"),
+       p_order, width = 7, height = 4.5, dpi = 600)
+```
+
+# CDI denominator transparency
+
+This section runs only when the frozen table contains the seven raw features and hemisphere-specific `ZERO` observations.
+
+```{r denominator-table}
+normalization_available <- all(c(cdi_features, "condition") %in% names(data)) &&
+  any(data$condition == "ZERO")
+
+if (!normalization_available) {
+  cat("Normalization sensitivity not run: raw features and/or ZERO rows are absent.\n")
+} else {
+  denominator_summary <- off_denominator_table(data)
+  print(denominator_summary)
+  write_csv(denominator_summary,
+            file.path(table_dir, "Table_S_OFF_denominator_distribution.csv"))
+}
+```
+
+```{r denominator-dispersion, eval=normalization_available}
+off_long <- data %>%
+  filter(condition == "ZERO") %>%
+  select(subject_id, side, all_of(cdi_features)) %>%
+  pivot_longer(all_of(cdi_features), names_to = "feature", values_to = "off_value")
+
+p_off <- ggplot(off_long, aes(feature, off_value, colour = side)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey65") +
+  geom_boxplot(outlier.shape = NA, alpha = .15, position = position_dodge(.65)) +
+  geom_jitter(width = .13, alpha = .65, size = 1.4) +
+  facet_wrap(~ feature, scales = "free_y", ncol = 3) +
+  scale_colour_manual(values = c(LEFT = "#2C7FB8", RIGHT = "#C44E52")) +
+  labs(x = NULL, y = "Hemisphere-specific OFF value") +
+  theme_classic() +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+        legend.position = "top")
+
+p_off
+ggsave(file.path(figure_dir, "Figure_S_OFF_feature_distributions.png"),
+       p_off, width = 9, height = 7, dpi = 600)
+```
+
+# Alternative normalization with a denominator floor
+
+For each feature, the floor is the tenth percentile of that feature's absolute OFF distribution, as specified in the manuscript. Zero values are included in that distribution. Verify one OFF reference per participant and hemisphere before using this analysis. A nonpositive floor triggers review rather than an undocumented substitution.
+
+```{r normalization-sensitivity, eval=normalization_available}
+off_values <- data %>%
+  filter(condition == "ZERO") %>%
+  select(all_of(cdi_features)) %>%
+  pivot_longer(everything(), names_to = "feature", values_to = "value")
+
+feature_floors <- off_values %>%
+  filter(is.finite(value)) %>%
+  group_by(feature) %>%
+  summarise(floor = quantile(abs(value), .10, na.rm = TRUE), .groups = "drop")
+
+if (any(!is.finite(feature_floors$floor) | feature_floors$floor <= 0)) {
+  stop("A positive feature-specific denominator floor could not be estimated.")
+}
+floor_vector <- stats::setNames(feature_floors$floor, feature_floors$feature)
+
+original_norm <- make_cdi(data, denominator_floor = 0) %>%
+  select(subject_id, side, condition,
+         cdi_original = globalscore_recomputed)
+floor_norm <- make_cdi(data, denominator_floor = floor_vector) %>%
+  select(subject_id, side, condition,
+         cdi_floor = globalscore_recomputed)
+
+normalization_comparison <- original_norm %>%
+  left_join(floor_norm, by = c("subject_id", "side", "condition")) %>%
+  filter(condition %in% condition_levels) %>%
+  mutate(condition = factor(condition, levels = condition_levels))
+
+write_csv(feature_floors, file.path(table_dir, "Table_S_CDI_denominator_floors.csv"))
+
+p_normalization <- normalization_comparison %>%
+  pivot_longer(c(cdi_original, cdi_floor), names_to = "normalization",
+               values_to = "cdi") %>%
+  group_by(normalization, side, condition) %>%
+  summarise(
+    mean = mean(cdi, na.rm = TRUE),
+    se = sd(cdi, na.rm = TRUE) / sqrt(sum(!is.na(cdi))),
+    lower = mean - 1.96 * se,
+    upper = mean + 1.96 * se,
+    .groups = "drop"
+  ) %>%
+  ggplot(aes(condition, mean, group = side, colour = side, fill = side)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = .13, colour = NA) +
+  geom_line() +
+  geom_point(size = 2) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey65") +
+  facet_wrap(~ normalization, ncol = 1, scales = "free_y") +
+  scale_colour_manual(values = c(LEFT = "#2C7FB8", RIGHT = "#C44E52")) +
+  scale_fill_manual(values = c(LEFT = "#5DA5DA", RIGHT = "#E07B7B")) +
+  labs(x = "Stimulation condition", y = "CDI (%)") +
+  theme_classic()
+
+p_normalization
+ggsave(file.path(figure_dir, "Figure_S_CDI_normalization_robustness.png"),
+       p_normalization, width = 7.5, height = 7, dpi = 600)
+
+normalization_cor <- normalization_comparison %>%
+  summarise(
+    pearson_r = cor(cdi_original, cdi_floor, use = "complete.obs"),
+    spearman_rho = cor(cdi_original, cdi_floor, method = "spearman",
+                       use = "complete.obs")
+  )
+normalization_cor
+write_csv(normalization_cor,
+          file.path(table_dir, "Table_S_CDI_normalization_correlations.csv"))
+```
+
+# Session information
+
+```{r session-info}
+sessionInfo()
+```

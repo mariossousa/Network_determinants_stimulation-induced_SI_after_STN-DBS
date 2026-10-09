@@ -1,0 +1,233 @@
+---
+title: "RE-SPEECH: primary behavioral analysis"
+author: "Mario Sousa"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+---
+
+```{r setup}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 8, fig.height = 5)
+set.seed(1234)
+
+library(dplyr)
+library(tidyr)
+library(readr)
+library(ggplot2)
+library(lme4)
+library(lmerTest)
+library(broom.mixed)
+library(emmeans)
+library(performance)
+library(here)
+
+source(here("R", "functions.R"))
+table_dir <- here("results", "tables")
+figure_dir <- here("results", "figures")
+model_dir <- here("results", "models")
+dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(model_dir, recursive = TRUE, showWarnings = FALSE)
+```
+
+# Input and reproducibility
+
+```{r input}
+input_file <- here("data", "re_speech_analysis.csv")
+cat("Input MD5:", unname(tools::md5sum(input_file)), "\n")
+
+data_raw <- readr::read_csv(input_file, show_col_types = FALSE)
+data <- standardize_analysis_data(data_raw)
+
+required <- c(
+  "subject_id", "side", "condition", "globalscore", "gender", "age",
+  "language", "disease_duration", "time_since_surgery", "ledd", "order",
+  "visit", "chr_amp", "contralateral_chargeperpulse", "most_affect_side"
+)
+assert_columns(data, required)
+
+experimental <- experimental_data(data)
+
+tibble(
+  rows_input = nrow(data),
+  rows_experimental = nrow(experimental),
+  participants = n_distinct(experimental$subject_id),
+  left_rows = sum(experimental$side == "LEFT"),
+  right_rows = sum(experimental$side == "RIGHT")
+)
+```
+
+# Data-quality checks
+
+```{r quality-control}
+duplicate_keys <- experimental %>%
+  count(subject_id, side, condition) %>%
+  filter(n > 1)
+if (nrow(duplicate_keys)) {
+  stop("Duplicate participant × side × condition observations remain. Resolve upstream.")
+}
+
+missingness <- experimental %>%
+  summarise(across(all_of(required), ~ sum(is.na(.x)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "missing")
+missingness
+write_csv(missingness, file.path(table_dir, "primary_variable_missingness.csv"))
+```
+
+# Descriptive statistics
+
+```{r descriptive-statistics}
+participant_table <- experimental %>%
+  arrange(subject_id, side, condition) %>%
+  distinct(subject_id, .keep_all = TRUE)
+
+continuous_summary <- participant_table %>%
+  summarise(
+    n_participants = n(),
+    age_mean = mean(age, na.rm = TRUE),
+    age_sd = sd(age, na.rm = TRUE),
+    disease_duration_mean = mean(disease_duration, na.rm = TRUE),
+    disease_duration_sd = sd(disease_duration, na.rm = TRUE),
+    time_since_surgery_mean = mean(time_since_surgery, na.rm = TRUE),
+    time_since_surgery_sd = sd(time_since_surgery, na.rm = TRUE),
+    ledd_mean = mean(ledd, na.rm = TRUE),
+    ledd_sd = sd(ledd, na.rm = TRUE)
+  )
+
+categorical_summary <- bind_rows(
+  participant_table %>% count(variable = "gender", category = as.character(gender)),
+  participant_table %>% count(variable = "language", category = as.character(language)),
+  participant_table %>%
+    count(variable = "most_affect_side", category = as.character(most_affect_side))
+) %>%
+  group_by(variable) %>%
+  mutate(percent = 100 * n / sum(n)) %>%
+  ungroup()
+
+continuous_summary
+categorical_summary
+safe_write_xlsx(
+  list(continuous = continuous_summary, categorical = categorical_summary),
+  file.path(table_dir, "Table_S1_cohort_description.xlsx")
+)
+```
+
+# Primary dose response mixed-effects model
+
+This model reproduces manuscript Table 2. Stimulation condition is an ordered categorical predictor, producing orthogonal polynomial contrasts. A participant random intercept accounts for repeated observations. Demographic and clinical covariates are evaluated separately in the supplementary factors model and are not part of Table 2.
+
+```{r primary-model}
+experimental <- experimental %>%
+  mutate(condition_ordered = ordered(as.character(condition), levels = condition_levels))
+
+primary_formula <- globalscore ~ condition_ordered + (1 | subject_id)
+
+primary_model <- fit_complete_case_lmer(primary_formula, experimental, reml = TRUE)
+summary(primary_model)
+model_sample(primary_model)
+
+primary_fixed <- tidy(primary_model, effects = "fixed", conf.int = TRUE)
+primary_random <- tidy(primary_model, effects = "ran_pars", conf.int = TRUE)
+safe_write_xlsx(
+  list(
+    fixed_effects = primary_fixed,
+    random_effects = primary_random,
+    analysis_sample = model_sample(primary_model)
+  ),
+  file.path(table_dir, "Table_primary_mixed_model.xlsx")
+)
+saveRDS(primary_model, file.path(model_dir, "primary_model.rds"))
+```
+
+# Overall tests and estimated marginal means
+
+```{r omnibus-emmeans}
+primary_type3 <- car::Anova(primary_model, type = 3) %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("term")
+
+condition_emm <- emmeans(primary_model, ~ condition_ordered)
+condition_contrasts <- contrast(condition_emm, method = "trt.vs.ctrl", ref = 4,
+                                adjust = "holm")
+
+primary_type3
+condition_emm
+condition_contrasts
+
+safe_write_xlsx(
+  list(
+    type3_tests = primary_type3,
+    condition_emmeans = as.data.frame(condition_emm),
+    condition_vs_threshold = as.data.frame(condition_contrasts)
+  ),
+  file.path(table_dir, "Table_primary_omnibus_and_emmeans.xlsx")
+)
+```
+
+# Model diagnostics
+
+```{r diagnostics, fig.width=10, fig.height=5}
+diagnostic_data <- tibble(
+  fitted = fitted(primary_model),
+  residual = resid(primary_model),
+  standardized_residual = as.numeric(scale(resid(primary_model)))
+)
+
+p_residual <- ggplot(diagnostic_data, aes(fitted, residual)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey50") +
+  geom_point(alpha = .55) +
+  geom_smooth(se = FALSE, method = "loess", colour = "#0072B2") +
+  labs(x = "Fitted CDI", y = "Residual") +
+  theme_classic()
+
+p_qq <- ggplot(diagnostic_data, aes(sample = standardized_residual)) +
+  stat_qq(alpha = .55) +
+  stat_qq_line(colour = "#0072B2") +
+  labs(x = "Theoretical quantile", y = "Standardized residual") +
+  theme_classic()
+
+print(p_residual)
+print(p_qq)
+ggsave(file.path(figure_dir, "Figure_S_primary_residuals.png"), p_residual,
+       width = 5, height = 4, dpi = 600)
+ggsave(file.path(figure_dir, "Figure_S_primary_qq.png"), p_qq,
+       width = 5, height = 4, dpi = 600)
+
+performance::check_collinearity(primary_model)
+performance::icc(primary_model)
+performance::r2_nakagawa(primary_model)
+```
+
+# Condition profile
+
+```{r condition-figure}
+condition_plot_data <- mean_ci(experimental, "globalscore", c("condition", "side"))
+
+p_condition <- ggplot(
+  condition_plot_data,
+  aes(condition, mean, group = side, colour = side, fill = side)
+) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = .15, colour = NA) +
+  geom_line(linewidth = .65) +
+  geom_point(size = 2.2) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey60") +
+  scale_colour_manual(values = c(LEFT = "#2C7FB8", RIGHT = "#C44E52")) +
+  scale_fill_manual(values = c(LEFT = "#5DA5DA", RIGHT = "#E07B7B")) +
+  labs(x = "Stimulation condition", y = "Composite Dysarthria Index (%)",
+       colour = "Hemisphere", fill = "Hemisphere") +
+  theme_classic(base_size = 12)
+
+p_condition
+ggsave(file.path(figure_dir, "Figure_condition_CDI_by_hemisphere.png"),
+       p_condition, width = 7.5, height = 4.5, dpi = 600)
+```
+
+# Session information
+
+```{r session-info}
+sessionInfo()
+```

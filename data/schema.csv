@@ -1,0 +1,26 @@
+column,required_for,type,allowed_values_or_unit
+subject_id,all,categorical,pseudonymous identifier
+side,all,categorical,LEFT|RIGHT
+condition,all,categorical,ZERO|BT09|BT06|BT03|OT|AT03|AT06|AT09|CHRONIC
+globalscore,primary,numeric,percent CDI
+gender,primary,categorical,as prespecified
+age,primary,numeric,years
+language,primary,categorical,assessment language
+disease_duration,primary,numeric,years
+time_since_surgery,primary,numeric,document unit in manuscript
+ledd,primary,numeric,mg/day
+order,primary,numeric,within-session trial order
+visit,primary_and_order,numeric,hemisphere assessment sequence
+testing_sequence,order_sensitivity,categorical,LEFT_FIRST|RIGHT_FIRST
+chr_amp,primary,numeric,chronic amplitude matched by hemisphere
+contralateral_chargeperpulse,primary_and_imaging,numeric,document unit in manuscript
+most_affect_side,primary,categorical,left|right
+moca,imaging,numeric,score
+ArticulationRate.text.,normalization,numeric,raw feature
+HNR.phonationA.,normalization,numeric,raw feature
+LTAS_skew_read,normalization,numeric,raw feature
+MPT.phonationA.,normalization,numeric,raw feature
+stdF0.text.,normalization,numeric,raw feature
+Int_std_read,normalization,numeric,raw feature
+VOT.ddk.,normalization,numeric,raw feature
+
