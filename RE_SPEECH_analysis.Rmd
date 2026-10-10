@@ -13,8 +13,10 @@ also saved to `results/behavioral/`. Lead-DBS imaging analyses are not run here.
 
 # Setup
 
-Open the RStudio project and click **Knit**. Missing packages must be installed before
-knitting; they are not installed automatically.
+Keep this document and `RE_SPEECH_data.csv` in the same folder. Open this document in
+RStudio and click **Knit**, or use `rmarkdown::render("RE_SPEECH_analysis.Rmd")`.
+Install missing packages with `install.packages()` using the names in `required` below.
+They are not installed automatically.
 
 ```{r setup}
 knitr::opts_chunk$set(echo=TRUE,message=FALSE,warning=TRUE,error=FALSE,
@@ -218,10 +220,21 @@ label_plot <- function(plot,name,width=9) {
                    plot.subtitle=ggplot2::element_text(size=10))
 }
 
-# Read-only checks of the two frozen inputs. Never repair or impute source values.
+read_analysis_inputs <- function() {
+  combined <- read.csv("RE_SPEECH_data.csv",check.names=FALSE,na.strings=c("","NA"))
+  keys <- c("subject_id","side","condition")
+  master <- combined[,!startsWith(names(combined),"figure1_"),drop=FALSE]
+  combined <- combined[order(combined$figure1_row,na.last=TRUE),]
+  fields <- setdiff(names(combined)[startsWith(names(combined),"figure1_")],c("figure1_included","figure1_row"))
+  figure <- combined[combined$figure1_included,c(keys,fields),drop=FALSE]
+  names(figure) <- sub("^figure1_","",names(figure))
+  list(master=master,figure=figure)
+}
+
+# Read-only checks of the two analysis views in the combined table.
 audit_data <- function(output_directory) {
-  files <- c("re_speech_coded.csv","figure_1_coded.csv")
-  inputs <- lapply(files,function(f) read.csv(file.path("data",f),check.names=FALSE,na.strings=c("","NA")))
+  files <- c("master","figure")
+  inputs <- read_analysis_inputs()
   names(inputs) <- files
   report <- c("RE-SPEECH input audit", "Pseudonymized data are not anonymous. Sharing approval remains necessary.")
   for (f in files) {
@@ -272,9 +285,12 @@ audit_data <- function(output_directory) {
 
 # Data and quality checks
 
-Both inputs use the same participant codes. The master table supplies clinical models
-and supplementary analyses. The Figure 1 table preserves its historical covariates and
-saved scores. Do not concatenate these overlapping datasets. Missing values are not imputed.
+The single input, `RE_SPEECH_data.csv`, has one row per participant, hemisphere and
+condition. Standard columns supply the clinical models and supplementary analyses.
+Columns beginning `figure1_` preserve the historical Figure 1 values.
+`figure1_included` identifies its 379 observations within the 477-row table.
+These columns are separated into two in-memory analysis views; no observations are duplicated.
+Missing values are not imputed.
 
 ```{r inputs}
 # Run from the R project. Outputs are calculated, never substituted with published values.
@@ -299,7 +315,7 @@ save_plot <- function(p,name,w=9,h=5) {
   ggsave(file.path(out,paste0(name,".png")),p,width=w,height=h,dpi=300)
   ggsave(file.path(out,paste0(name,".pdf")),p,width=w,height=h)
 }
-d <- read.csv(here("data","re_speech_coded.csv"),check.names=FALSE) %>%
+d <- read_analysis_inputs()$master %>%
   mutate(time_since_surgery=days_since_surgery/365.25) %>% standardize_analysis_data()
 stopifnot(!anyDuplicated(d[c("subject_id","side","condition")]))
 e <- experimental_data(d)
@@ -313,7 +329,7 @@ audit_data(out)
 cat("<pre>",paste(readLines(file.path(out,"data_audit.txt")),collapse="\n"),"</pre>")
 ```
 
-# Statistical tables
+# Main tables
 
 These models use unadjusted OFF-normalized CDI. Sample sizes and singular-fit checks
 accompany each model. Surgery duration uses days / 30 for months in Table 1 and days in Table S1.
@@ -348,43 +364,6 @@ check <- tibble(result="Table 2",term=names(lme4::fixef(m2)),reported=expected,
   calculated=unname(lme4::fixef(m2)),matches_rounding=mapply(function(a,b,n) round(a,n)==b,lme4::fixef(m2),expected,digits))
 ```
 
-## Tables S1–S2. Clinical predictors and collinearity
-
-```{r table-2}
-# S1/S2: manuscript predictors, experimental observations, surgery duration in days.
-factors <- fit(globalscore ~ side+gender+age+language+disease_duration+days_since_surgery+
-  ledd+visit+moca+time_since_last_dose+contralateral_chargeperpulse+chr_amp+
-  most_affect_side+mdsupdrsIII+(1|subject_id),e)
-export_model(factors,"Table_S1")
-vif <- car::vif(lm(lme4::nobars(formula(factors)),data=model.frame(factors)))
-save_table(data.frame(term=names(vif),VIF=as.numeric(vif)),"Table_S2")
-```
-
-## Tables S3–S4. Hemisphere testing sequence
-
-```{r table-3}
-# S3/S4: bilateral participants only, as specified in Supplementary Table 4.
-bilateral <- e %>% distinct(subject_id,side) %>% count(subject_id) %>% filter(n==2) %>% pull(subject_id)
-order_data <- e %>% filter(subject_id %in% bilateral) %>%
-  mutate(testing_sequence=factor(testing_sequence,levels=c("LEFT_FIRST","RIGHT_FIRST")))
-order_model <- fit(globalscore ~ condition+side*testing_sequence+contralateral_chargeperpulse+(1|subject_id),order_data)
-export_model(order_model,"Table_S3")
-save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence) %>%
-  mutate(bilateral=subject_id %in% bilateral),"Table_S4")
-save_table(order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence),"Table_S4_sequence_counts")
-```
-
-## Table S5. Language-dependent hemispheric effects
-
-```{r table-4}
-# S5: pooled interaction and language-specific models.
-language_model <- fit(globalscore ~ condition+side*language+contralateral_chargeperpulse+(1|subject_id),e)
-export_model(language_model,"Table_S5_pooled")
-for(lang in levels(e$language)) export_model(fit(globalscore ~ condition+side+contralateral_chargeperpulse+(1|subject_id),
-  filter(e,language==lang)),paste0("Table_S5_",lang))
-save_table(check,"reproduction_checks")
-```
-
 # Figure 1. Speech outcomes under chronic and experimental stimulation
 
 The outcome is `cleaned_globalscore_agegendlangddchargemoca`: conditional residuals
@@ -396,7 +375,7 @@ Negative adjusted CDI indicates improvement and positive values worsening.
 
 ```{r figure-1}
 # Figure 1: original experimental/chronic source tables, adjusted SEPARATELY.
-figure_data <- read.csv(here("data","figure_1_coded.csv"),check.names=FALSE) %>%
+figure_data <- read_analysis_inputs()$figure %>%
   standardize_analysis_data() %>% mutate(self_rating_pct=subsp_norm)
 score_name <- "cleaned_globalscore_agegendlangddchargemoca"
 assert_columns(figure_data,c(score_name,"subsp_norm"))
@@ -457,7 +436,46 @@ save_table(ch %>% group_by(side) %>% summarise(n=n(),improvement=sum(cdi_adjuste
 save_table(figure_data %>% select(subject_id,side,condition,globalscore,cdi_adjusted,self_rating_pct),"Figure_1_source_data")
 ```
 
-# Supplementary analyses
+# Supplementary tables
+
+## Tables S1–S2. Clinical predictors and collinearity
+
+```{r table-2}
+# S1/S2: manuscript predictors, experimental observations, surgery duration in days.
+factors <- fit(globalscore ~ side+gender+age+language+disease_duration+days_since_surgery+
+  ledd+visit+moca+time_since_last_dose+contralateral_chargeperpulse+chr_amp+
+  most_affect_side+mdsupdrsIII+(1|subject_id),e)
+export_model(factors,"Table_S1")
+vif <- car::vif(lm(lme4::nobars(formula(factors)),data=model.frame(factors)))
+save_table(data.frame(term=names(vif),VIF=as.numeric(vif)),"Table_S2")
+```
+
+## Tables S3–S4. Hemisphere testing sequence
+
+```{r table-3}
+# S3/S4: bilateral participants only, as specified in Supplementary Table 4.
+bilateral <- e %>% distinct(subject_id,side) %>% count(subject_id) %>% filter(n==2) %>% pull(subject_id)
+order_data <- e %>% filter(subject_id %in% bilateral) %>%
+  mutate(testing_sequence=factor(testing_sequence,levels=c("LEFT_FIRST","RIGHT_FIRST")))
+order_model <- fit(globalscore ~ condition+side*testing_sequence+contralateral_chargeperpulse+(1|subject_id),order_data)
+export_model(order_model,"Table_S3")
+save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence) %>%
+  mutate(bilateral=subject_id %in% bilateral),"Table_S4")
+save_table(order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence),"Table_S4_sequence_counts")
+```
+
+## Table S5. Language-dependent hemispheric effects
+
+```{r table-4}
+# S5: pooled interaction and language-specific models.
+language_model <- fit(globalscore ~ condition+side*language+contralateral_chargeperpulse+(1|subject_id),e)
+export_model(language_model,"Table_S5_pooled")
+for(lang in levels(e$language)) export_model(fit(globalscore ~ condition+side+contralateral_chargeperpulse+(1|subject_id),
+  filter(e,language==lang)),paste0("Table_S5_",lang))
+save_table(check,"reproduction_checks")
+```
+
+# Supplementary figures
 
 ## Figure S9. Robustness of CDI normalization
 
@@ -560,8 +578,92 @@ The data are pseudonymized, not anonymous. The private linkage key is not includ
 versions <- data.frame(package=required,
   version=vapply(required,function(p) as.character(packageVersion(p)),character(1)))
 save_table(versions,"package_versions")
-inputs <- c("data/re_speech_coded.csv","data/figure_1_coded.csv")
+inputs <- "RE_SPEECH_data.csv"
 writeLines(paste(inputs,unname(tools::md5sum(inputs))),file.path(out,"input_checksum.txt"))
 writeLines(capture.output(sessionInfo()),file.path(out,"sessionInfo.txt"))
 cat("<pre>",paste(capture.output(sessionInfo()),collapse="\n"),"</pre>")
 ```
+
+# Data dictionary
+
+The definitions below apply to the standard columns and their `figure1_` counterparts.
+The prefix distinguishes historical Figure 1 values, not a different unit or new participant.
+`figure1_included` is TRUE only for the observations used in Figure 1.
+`figure1_row` preserves their original analysis row order; it is not a participant identifier.
+
+
+## Identifiers and design
+
+| Column | Definition |
+|---|---|
+| subject_id | Replacement participant code P001–P025; consistent across both files |
+| side | Stimulated hemisphere, LEFT or RIGHT |
+| condition | ZERO: OFF reference; CHRONIC: chronic stimulation; BIL: bilateral condition; BT09/BT06/BT03: 0.9/0.6/0.3 mA below speech-impairment threshold; OT: threshold; AT03/AT06/AT09: 0.3/0.6/0.9 mA above threshold |
+| testing_sequence | LEFT_FIRST or RIGHT_FIRST; blank when unavailable |
+| visit | Recorded hemisphere-assessment visit/sequence indicator |
+| order | Recorded within-session assessment order |
+
+## Clinical and stimulation variables
+
+| Column | Definition |
+|---|---|
+| gender | Recorded sex category, F or M |
+| age | Age, years |
+| language | Assessment language, DE (German) or FR (French) |
+| onset_age | Age at disease onset, years |
+| disease_duration | Disease duration, years |
+| days_since_surgery | Time since DBS surgery, days; Table 1 months = days / 30 |
+| ledd | Levodopa-equivalent daily dose |
+| ledd_ago | Dopamine-agonist component of levodopa-equivalent daily dose |
+| mdsupdrsIII | MDS-UPDRS part III score |
+| moca | Montreal Cognitive Assessment score |
+| time_since_last_dose | Recorded elapsed time since last medication dose; original stored units retained and require confirmation before interpretation or conversion |
+| most_affect_side | Clinically most affected body side |
+| chr_amp | Chronic amplitude matched to participant and hemisphere, mA |
+| chr_wid | Chronic pulse width, microseconds |
+| chr_freq | Chronic stimulation frequency, Hz |
+| contralateral_chargeperpulse | Contralateral amplitude × pulse width; mA × microseconds (numerically nC) |
+| subsp | Original subjective speech-rating value; source scale retained |
+
+## Acoustic features and CDI
+
+The master table retains raw acoustic-feature directions. Measurement scales are
+retained from the source extraction; do not infer or convert acoustic units from
+column names alone.
+
+| Column | Feature |
+|---|---|
+| ArticulationRate.text. | Articulation rate during reading |
+| HNR.phonationA. | Harmonics-to-noise ratio during sustained phonation |
+| LTAS_skew_read | Long-term average spectrum skewness during reading |
+| MPT.phonationA. | Maximum phonation time |
+| stdF0.text. | Fundamental-frequency variability during reading |
+| Int_std_read | Intensity variability during reading |
+| VOT.ddk. | Voice onset time during diadochokinesis |
+| globalscore | Unadjusted OFF-normalized Composite Dysarthria Index, percent |
+
+For each participant and hemisphere, the ZERO observation supplies the reference.
+Articulation rate, HNR, MPT, stdF0 and intensity variability are multiplied by −1
+before normalization. Each component is `100 * (feature - OFF) / abs(OFF)`.
+The CDI averages available normalized components. Positive values indicate worsening
+and negative values improvement under this direction convention. The workflow checks
+that this calculation reproduces the stored unadjusted CDI.
+
+## Additional Figure 1 fields
+
+| Column | Definition |
+|---|---|
+| subsp_norm | Original saved OFF-normalized subjective speech score, percent; upstream normalization is not reconstructed by the shared workflow |
+| cleaned_globalscore_agegendlangddchargemoca | Saved conditional residual of the adjustment model below |
+
+```r
+globalscore ~ age + gender + language + disease_duration +
+  contralateral_chargeperpulse + moca + (1 | subject_id)
+```
+
+Fit separately for experimental and chronic observations. The chronic fit has a
+singular random-effects structure; this is recorded, not suppressed. The analysis
+refits both models and verifies residuals against the saved scores. The figures label
+these residuals adjusted CDI (%); they retain percentage-point units but are not a
+new percentage normalization. The numerical model tables use unadjusted `globalscore`
+where specified in the analysis code.
