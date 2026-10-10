@@ -252,7 +252,8 @@ audit_data <- function(output_directory) {
     allowed <- list(subject_id=unique(x$subject_id),side=c("LEFT","RIGHT"),
       condition=c(condition_levels,"ZERO","BIL","CHRONIC"),gender=c("F","M"),
       language=c("DE","FR"),most_affect_side=c("left","right","LEFT","RIGHT"),
-      testing_sequence=c("LEFT_FIRST","RIGHT_FIRST"))
+      testing_sequence=c("LEFT_FIRST","RIGHT_FIRST"),
+      lead_type=c("DIR","NON_DIR"),handedness=c("LEFT","RIGHT"))
     for (v in names(x)[vapply(x,is.character,logical(1))]) {
       if (is.null(allowed[[v]]) || any(!is.na(x[[v]]) & !x[[v]] %in% allowed[[v]]))
         stop("Unexpected text/category in ",f,": ",v,". Review before sharing.")
@@ -385,14 +386,14 @@ accompany each model. Surgery duration uses days / 30 for months in Table 1 and 
 
 ```{r table-0}
 # Table 1: continuous and categorical data; one record per participant.
-# Visit-specific time since last dose is reported separately to avoid arbitrary selection.
+# Medication timing is the participant-level demographic source value, converted to hours.
 p <- d %>% filter(condition=="ZERO") %>% arrange(subject_id,visit) %>%
   distinct(subject_id,.keep_all=TRUE) %>% mutate(months_since_surgery=days_since_surgery/30)
-vars <- c("age","onset_age","disease_duration","months_since_surgery","moca","ledd","ledd_ago","mdsupdrsIII")
+vars <- c("age","onset_age","disease_duration","months_since_surgery","moca","ledd","ledd_ago","mdsupdrsIII","time_since_last_dose_hours")
 t1 <- bind_rows(lapply(vars,function(v) tibble(variable=v,n=sum(!is.na(p[[v]])),
   mean=mean(p[[v]],na.rm=TRUE),sd=sd(p[[v]],na.rm=TRUE))))
 save_table(t1,"Table_1_continuous")
-save_table(bind_rows(lapply(c("gender","language"),function(v)
+save_table(bind_rows(lapply(c("gender","language","lead_type","handedness"),function(v)
   p %>% count(category=as.character(.data[[v]])) %>% mutate(variable=v,percent=100*n/sum(n)))),"Table_1_categories")
 save_table(d %>% distinct(subject_id,side,chr_amp,chr_wid,chr_freq) %>% group_by(side) %>%
   summarise(across(c(chr_amp,chr_wid,chr_freq),list(mean=~mean(.x,na.rm=TRUE),sd=~sd(.x,na.rm=TRUE))),.groups="drop"),"Table_1_stimulation")
@@ -510,7 +511,7 @@ order_data <- e %>% filter(subject_id %in% bilateral) %>%
 order_model <- fit(globalscore ~ condition+side*testing_sequence+contralateral_chargeperpulse+(1|subject_id),order_data)
 export_model(order_model,"Table_S3")
 model_fit_statistics(order_model,"Table_S3_")
-save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence) %>%
+save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence,handedness) %>%
   mutate(bilateral=subject_id %in% bilateral),"Table_S4")
 save_table(order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence),"Table_S4_sequence_counts")
 ```
@@ -531,6 +532,108 @@ save_table(check,"reproduction_checks")
 ```
 
 # Supplementary figures
+
+## Figure S2. Repeatability of speech measurements
+
+Separate BT03 repetitions are compared within each hemisphere. The repeatability
+source uses `stdPWR.text.` for intensity variability; CDI calculation uses
+`Int_std_read`. These variables are not substituted for one another.
+Correlations are Spearman tests; the absolute-difference ANOVA follows the
+supplementary caption. Its independent-group assumption does not account for
+participants contributing both hemispheres, so it should be interpreted cautiously.
+
+```{r repeatability}
+repeat_features <- c("HNR.phonationA.","VOT.ddk.","MPT.phonationA.",
+  "stdF0.text.","stdPWR.text.","ArticulationRate.text.","LTAS_skew_read")
+bt <- d %>% filter(condition=="BT03")
+repeats <- bind_rows(lapply(repeat_features,function(f) {
+  tibble(subject_id=bt$subject_id,side=bt$side,feature=f,
+    trial1=bt[[paste0("repeat_",f,"_BT03_1")]],
+    trial2=bt[[paste0("repeat_",f,"_BT03_2")]])
+})) %>% filter(is.finite(trial1),is.finite(trial2)) %>%
+  mutate(absolute_difference=abs(trial2-trial1))
+stopifnot(!anyDuplicated(repeats[c("subject_id","side","feature")]))
+repeat_stats <- repeats %>% group_by(feature,side) %>% group_modify(~{
+  ct <- cor.test(.x$trial1,.x$trial2,method="spearman",exact=FALSE)
+  tibble(n=nrow(.x),rho=unname(ct$estimate),p=ct$p.value)
+}) %>% ungroup()
+save_table(repeats,"Figure_S2_source_data")
+save_table(repeat_stats,"Figure_S2_correlations")
+repeat_anova <- bind_rows(lapply(repeat_features,function(f) {
+  m <- lm(absolute_difference~side,data=filter(repeats,feature==f))
+  save_model(m,paste0("Figure_S2_",make.names(f),"_difference"))
+  a <- anova(m)
+  tibble(feature=f,n=nobs(m),F=a$`F value`[1],df1=a$Df[1],
+    df2=a$Df[2],p=a$`Pr(>F)`[1])
+}))
+save_table(repeat_anova,"Figure_S2_absolute_difference_ANOVA")
+pr <- ggplot(repeats,aes(trial1,trial2,colour=side))+
+  geom_abline(slope=1,intercept=0,linetype=2,colour="grey60")+
+  geom_point(alpha=.75)+facet_wrap(vars(feature,side),scales="free",ncol=4)+
+  scale_colour_manual(values=cols)+
+  labs(title="Figure S2a. Repeatability of speech measurements",
+    subtitle="BT03 repetition 1 versus repetition 2, by hemisphere",
+    x="First repetition (source units)",y="Second repetition (source units)")+
+  theme(legend.position="bottom")
+save_plot(pr,"Figure_S2a",12,10)
+pd <- ggplot(repeats,aes(side,absolute_difference,fill=side))+
+  geom_violin(alpha=.3,colour=NA)+geom_boxplot(width=.2,outlier.shape=NA)+
+  geom_jitter(width=.07,size=1.4)+facet_wrap(~feature,scales="free_y",ncol=3)+
+  scale_fill_manual(values=cols)+labs(title="Figure S2b. Between-repetition variability",
+    subtitle="Absolute differences between BT03 repetitions",
+    x="Hemisphere",y="Absolute difference (source units)")+theme(legend.position="none")
+save_plot(pd,"Figure_S2b",10,8)
+```
+
+## Figure S4. Active-contact location and distance to motor STN
+
+Coordinates are matched using participant identifiers, not row position. The
+verified clinical cohort has 48 eligible contacts (24 per hemisphere): 23 participants
+contributed both leads and two contributed one eligible lead each. The latter are
+not missing-data cases; they contribute to descriptive plots but not the paired test.
+The additional participant in the historical distance export is excluded, as
+confirmed by the study author. This corrected comparison differs from the manuscript. Reference
+points from the original coordinate script are (−12.6, −15.0, −7.1) mm on the left
+and (12.6, −15.0, −7.1) mm on the right. Dispersion is shown descriptively with the
+original Brown–Forsythe test, whose independence assumption does not model pairing.
+
+```{r contact-distances}
+contacts <- d %>% distinct(subject_id,side,contact_X,contact_Y,contact_Z) %>%
+  filter(is.finite(contact_X),is.finite(contact_Y),is.finite(contact_Z)) %>%
+  mutate(distance_mm=sqrt((contact_X-if_else(side=="LEFT",-12.6,12.6))^2+
+    (contact_Y+15)^2+(contact_Z+7.1)^2))
+stopifnot(!anyDuplicated(contacts[c("subject_id","side")]))
+stopifnot(nrow(contacts)==48L,n_distinct(contacts$subject_id)==25L,
+  all(table(contacts$side)==24L))
+contact_pairs <- contacts %>% select(subject_id,side,distance_mm) %>%
+  pivot_wider(names_from=side,values_from=distance_mm) %>% drop_na(LEFT,RIGHT)
+stopifnot(nrow(contact_pairs)==23L)
+cw <- wilcox.test(contact_pairs$LEFT,contact_pairs$RIGHT,paired=TRUE,exact=FALSE)
+cl <- car::leveneTest(distance_mm~side,data=contacts,center=median)
+save_table(contacts,"Figure_S4_source_data")
+save_table(contact_pairs,"Figure_S4_complete_pairs")
+save_table(tibble(contacts=nrow(contacts),pairs=nrow(contact_pairs),
+  V=unname(cw$statistic),paired_p=cw$p.value,
+  dispersion_F=cl[1,"F value"],dispersion_p=cl[1,"Pr(>F)"]),"Figure_S4_tests")
+save_table(tibble(result=c("Paired V","Paired p","Dispersion F","Dispersion p"),
+  reported=c(143,.61,1.81,.19),calculated=c(unname(cw$statistic),cw$p.value,
+    cl[1,"F value"],cl[1,"Pr(>F)"]),
+  note="Corrected cohort and identifier-based pairing; not forced to match manuscript"),
+  "Figure_S4_reconciliation")
+for(axes in list(c("contact_X","contact_Y"),c("contact_X","contact_Z"),c("contact_Y","contact_Z"))) {
+  cp <- ggplot(contacts,aes(.data[[axes[1]]],.data[[axes[2]]],colour=side))+
+    geom_point(size=2)+coord_equal()+scale_colour_manual(values=cols)+
+    labs(title="Figure S4. Active-contact coordinates",subtitle="Verified clinical cohort",
+      x=paste(axes[1],"(MNI mm)"),y=paste(axes[2],"(MNI mm)"))
+  save_plot(cp,paste0("Figure_S4_",axes[1],"_",axes[2]),7,5)
+}
+cd <- ggplot(contacts,aes(side,distance_mm,fill=side))+geom_violin(alpha=.3,colour=NA)+
+  geom_boxplot(width=.2,outlier.shape=NA)+geom_jitter(width=.07,size=1.5)+
+  scale_fill_manual(values=cols)+labs(title="Figure S4. Distance to motor STN",
+    subtitle="48 contacts; paired test uses 23 complete participant pairs",
+    x="Hemisphere",y="Distance (mm)")+theme(legend.position="none")
+save_plot(cd,"Figure_S4_distance",6,5)
+```
 
 ## Figure S9. Robustness of CDI normalization
 
@@ -630,9 +733,10 @@ message("Calculated behavioral outputs: ",out,". See manuscript_reconciliation.c
 Figure 1a shows a violin/boxplot rather than the mean/CI display described in its caption.
 Figure S11 averages experimental conditions; whether “all stimulation conditions” in
 its caption includes chronic stimulation needs confirmation. Figures S9/S11/S12 have
-not been checked against every submitted value. Table 1 lead type, handedness and
-medication timing require source confirmation. Repeat-trial reliability and contact-distance
-analyses require additional inputs. Lead-DBS imaging analyses are excluded.
+not been checked against every submitted value. Repeat-trial reliability is now
+calculated from separate source measurements. The corrected contact-distance cohort
+differs from the historical export and requires manuscript reconciliation.
+Lead-DBS imaging analyses are excluded.
 
 The data are pseudonymized, not anonymous. The private linkage key is not included.
 
@@ -653,18 +757,18 @@ The numerical comparisons above cover selected reported results, not every manus
 
 | Manuscript item | Repository coverage |
 |---|---|
-| Table 1 | Partial: core demographic and stimulation summaries; lead type and medication-timing summary need source confirmation. |
+| Table 1 | Demographic and stimulation summaries, verified lead type and medication timing included. |
 | Table 2 | Model and coefficients reproduced. |
 | Figure 1a–d | Adjusted scores and reported comparisons reproduced; graphical layout is not pixel-identical. |
 | Figures 2–4 | External: Lead-DBS maps, fiber filtering, permutations and cross-validation are not included. |
 | Figures 5–6 | Methods illustrations, not generated by this statistical workflow. |
 | Tables S1–S3 | Coefficients and VIFs included; R-squared, ICC and ML comparisons are now also exported. |
-| Table S4 | Testing sequence and counts included; handedness is absent from the shared dataset. |
+| Table S4 | Testing sequence, counts and handedness included. |
 | Table S5 | Pooled/language models, fit statistics and condition tests included. |
 | Figure S1 | Recruitment flowchart not included; excluded participants are not in the shared data. |
-| Figure S2 | Missing: separate repeated BT03 measurements are needed; these have been averaged in the shared data. |
+| Figure S2 | Separate BT03 measurements, correlations, absolute-difference ANOVA and plots included. |
 | Figure S3 | External: Lead-DBS chronic stimulation coverage maps. |
-| Figure S4 | Missing: contact coordinates/distances with verified participant correspondence. |
+| Figure S4 | Verified contact coordinates and paired distances included; corrected cohort differs from historical export. |
 | Figures S5–S8 | External: coverage maps, thresholds and alternative-connectome analyses. |
 | Figure S9 | Implemented; normalization trajectories not fully certified against the submitted plot. |
 | Figure S10 | External: Lead-DBS analyses of alternative CDI adjustment. |

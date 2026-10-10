@@ -31,7 +31,10 @@ The prefix distinguishes historical Figure 1 values, not a different unit or new
 | ledd_ago | Dopamine-agonist component of levodopa-equivalent daily dose |
 | mdsupdrsIII | MDS-UPDRS part III score |
 | moca | Montreal Cognitive Assessment score |
-| time_since_last_dose | Recorded elapsed time since last medication dose; original stored units retained and require confirmation before interpretation or conversion |
+| time_since_last_dose | Recorded elapsed time since last medication dose, minutes; retained for the original model |
+| time_since_last_dose_hours | Participant-level demographic source medication interval divided by 60, for Table 1 |
+| lead_type | DIR: directional; NON_DIR: non-directional, from the clinical stimulation source |
+| handedness | LEFT or RIGHT, transcribed from submitted Supplementary Table S4 |
 | most_affect_side | Clinically most affected body side |
 | chr_amp | Chronic amplitude matched to participant and hemisphere, mA |
 | chr_wid | Chronic pulse width, microseconds |
@@ -62,6 +65,25 @@ before normalization. Each component is `100 * (feature - OFF) / abs(OFF)`.
 The CDI averages available normalized components. Positive values indicate worsening
 and negative values improvement under this direction convention. The workflow checks
 that this calculation reproduces the stored unadjusted CDI.
+
+## Repeated measurements and contacts
+
+`repeat_<feature>_BT03_1` and `repeat_<feature>_BT03_2` contain separate raw
+measurements, populated only on BT03 rows. The seven repeatability features are
+`HNR.phonationA.`, `VOT.ddk.`, `MPT.phonationA.`, `stdF0.text.`, `stdPWR.text.`,
+`ArticulationRate.text.` and `LTAS_skew_read`. Source units and directions are
+unchanged. In particular, repeatability uses `stdPWR.text.` whereas CDI uses
+`Int_std_read`; these are distinct source columns.
+
+`contact_X`, `contact_Y`, `contact_Z` are active-contact MNI coordinates in mm,
+repeated across conditions for each participant and hemisphere. There are 48 eligible
+contacts (24 per hemisphere): 23 participants contributed both leads and two
+contributed one eligible lead each. The non-included leads are not missing-data
+cases and are not imputed. Only bilateral participants enter the paired test.
+An additional participant present in the historical coordinate export is outside
+the clinical cohort and is excluded, as confirmed by the study author.
+Distance is Euclidean distance to the
+original script's reference: left (−12.6, −15.0, −7.1), right (12.6, −15.0, −7.1) mm.
 
 ## Additional Figure 1 fields
 
