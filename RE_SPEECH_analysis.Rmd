@@ -8,19 +8,16 @@ output:
     code_folding: show
 ---
 
-Behavioral analyses accompanying the manuscript. Tables, figures and source data are
-also saved to `results/behavioral/`. Lead-DBS imaging analyses are not run here.
+Behavioral analyses and contact-distance statistics for RE-SPEECH, ordered by
+manuscript table and figure number. Imaging analyses were performed in Lead-DBS;
+active-contact images were generated in MATLAB.
 
 # Setup
 
-Keep this document and `RE_SPEECH_data.csv` in the same folder. Open this document in
-RStudio and click **Knit**, or use `rmarkdown::render("RE_SPEECH_analysis.Rmd")`.
-Install missing packages with `install.packages()` using the names in `required` below.
-They are not installed automatically.
-
-Code and results are visible in the knitted HTML. Each table is also saved as CSV,
-each plot as PNG/PDF, and fitted models as RDS with text summaries. See the final
-output index for files created by this run. Variable definitions are in
+Place this file and `RE_SPEECH_data.csv` in the same directory. Install the packages
+listed below, then run `rmarkdown::render("RE_SPEECH_analysis.Rmd")` or select
+**Knit** in RStudio. Results appear in the HTML and are saved to `results/behavioral/`
+as CSV tables, PNG/PDF figures and RDS/text model outputs. Variable definitions:
 [DATA_DICTIONARY.md](DATA_DICTIONARY.md).
 
 ```{r setup}
@@ -35,7 +32,7 @@ options(contrasts=c("contr.treatment","contr.poly"))
 
 ## Shared functions
 
-Common definitions for scoring, model fitting, labels and input checks.
+Scoring, model fitting and data validation.
 
 ```{r functions}
 condition_levels <- c("BT09", "BT06", "BT03", "OT", "AT03", "AT06", "AT09")
@@ -291,12 +288,9 @@ audit_data <- function(output_directory) {
 
 # Data and quality checks
 
-The single input, `RE_SPEECH_data.csv`, has one row per participant, hemisphere and
-condition. Standard columns supply the clinical models and supplementary analyses.
-Columns beginning `figure1_` preserve the historical Figure 1 values.
-`figure1_included` identifies its 379 observations within the 477-row table.
-These columns are separated into two in-memory analysis views; no observations are duplicated.
-Missing values are not imputed.
+The dataset contains 477 participant–hemisphere–condition observations.
+The `figure1_` columns retain the original Figure 1 covariates and scores;
+`figure1_included` selects its 379 observations. Missing values are not imputed.
 
 ```{r inputs}
 # Run from the R project. Outputs are calculated, never substituted with published values.
@@ -379,8 +373,9 @@ cat("<pre>",paste(readLines(file.path(out,"data_audit.txt")),collapse="\n"),"</p
 
 # Main tables
 
-These models use unadjusted OFF-normalized CDI. Sample sizes and singular-fit checks
-accompany each model. Surgery duration uses days / 30 for months in Table 1 and days in Table S1.
+Models use unadjusted OFF-normalized CDI. Surgery duration is expressed as
+days / 30 in Table 1 and days in Table S1. Model sample sizes and fit diagnostics
+are reported alongside the estimates.
 
 ## Table 1. Demographic and clinical characteristics
 
@@ -414,12 +409,12 @@ check <- tibble(result="Table 2",term=names(lme4::fixef(m2)),reported=expected,
 
 # Figure 1. Speech outcomes under chronic and experimental stimulation
 
-The outcome is `cleaned_globalscore_agegendlangddchargemoca`: conditional residuals
-adjusted for age, sex, language, disease duration, contralateral charge per pulse and
-MoCA, with a participant random intercept. Experimental and chronic observations are
-fitted separately. Residuals must match saved scores within 1e-6. The chronic fit is
-singular; its warning is retained. Self-ratings use saved `subsp_norm` values.
-Negative adjusted CDI indicates improvement and positive values worsening.
+Adjusted CDI (`cleaned_globalscore_agegendlangddchargemoca`) comprises conditional
+residuals after adjustment for age, sex, language, disease duration, contralateral
+charge per pulse and MoCA, with a participant random intercept. Models are fitted
+separately for experimental and chronic stimulation and checked against the saved
+scores (tolerance 1e-6). The chronic model has a singular fit. Self-ratings use
+`subsp_norm`; negative and positive adjusted CDI denote improvement and worsening.
 
 ```{r figure-1}
 # Figure 1: original experimental/chronic source tables, adjusted SEPARATELY.
@@ -535,12 +530,10 @@ save_table(check,"reproduction_checks")
 
 ## Figure S2. Repeatability of speech measurements
 
-Separate BT03 repetitions are compared within each hemisphere. The repeatability
-source uses `stdPWR.text.` for intensity variability; CDI calculation uses
-`Int_std_read`. These variables are not substituted for one another.
-Correlations are Spearman tests; the absolute-difference ANOVA follows the
-supplementary caption. Its independent-group assumption does not account for
-participants contributing both hemispheres, so it should be interpreted cautiously.
+BT03 repetitions are compared using Spearman correlations. Absolute differences
+are compared by hemisphere using the ANOVA specified in the supplementary caption;
+this test does not account for within-participant dependence. Repeatability uses
+the source variable `stdPWR.text.`, distinct from `Int_std_read` used in CDI.
 
 ```{r repeatability}
 repeat_features <- c("HNR.phonationA.","VOT.ddk.","MPT.phonationA.",
@@ -585,17 +578,16 @@ pd <- ggplot(repeats,aes(side,absolute_difference,fill=side))+
 save_plot(pd,"Figure_S2b",10,8)
 ```
 
-## Figure S4. Active-contact location and distance to motor STN
+## Figure S4. Active-contact coordinates and distance statistics
 
-Coordinates are matched using participant identifiers, not row position. The
-verified clinical cohort has 48 eligible contacts (24 per hemisphere): 23 participants
-contributed both leads and two contributed one eligible lead each. The latter are
-not missing-data cases; they contribute to descriptive plots but not the paired test.
-The additional participant in the historical distance export is excluded, as
-confirmed by the study author. This corrected comparison differs from the manuscript. Reference
-points from the original coordinate script are (−12.6, −15.0, −7.1) mm on the left
-and (12.6, −15.0, −7.1) mm on the right. Dispersion is shown descriptively with the
-original Brown–Forsythe test, whose independence assumption does not model pairing.
+Contact images were generated in MATLAB. Here, coordinates and distance statistics
+are reported for 48 eligible contacts (24 per hemisphere). The paired Wilcoxon test
+uses the 23 bilateral participants; two participants contributed one eligible lead
+each. Matching uses participant identifiers. The participant outside the clinical
+cohort is excluded. These corrections change the historical manuscript results,
+compared below. Motor-STN reference coordinates are (−12.6, −15.0, −7.1) mm left
+and (12.6, −15.0, −7.1) mm right. The Brown–Forsythe dispersion test is retained
+from the original analysis but does not account for pairing.
 
 ```{r contact-distances}
 contacts <- d %>% distinct(subject_id,side,contact_X,contact_Y,contact_Z) %>%
@@ -620,19 +612,6 @@ save_table(tibble(result=c("Paired V","Paired p","Dispersion F","Dispersion p"),
     cl[1,"F value"],cl[1,"Pr(>F)"]),
   note="Corrected cohort and identifier-based pairing; not forced to match manuscript"),
   "Figure_S4_reconciliation")
-for(axes in list(c("contact_X","contact_Y"),c("contact_X","contact_Z"),c("contact_Y","contact_Z"))) {
-  cp <- ggplot(contacts,aes(.data[[axes[1]]],.data[[axes[2]]],colour=side))+
-    geom_point(size=2)+coord_equal()+scale_colour_manual(values=cols)+
-    labs(title="Figure S4. Active-contact coordinates",subtitle="Verified clinical cohort",
-      x=paste(axes[1],"(MNI mm)"),y=paste(axes[2],"(MNI mm)"))
-  save_plot(cp,paste0("Figure_S4_",axes[1],"_",axes[2]),7,5)
-}
-cd <- ggplot(contacts,aes(side,distance_mm,fill=side))+geom_violin(alpha=.3,colour=NA)+
-  geom_boxplot(width=.2,outlier.shape=NA)+geom_jitter(width=.07,size=1.5)+
-  scale_fill_manual(values=cols)+labs(title="Figure S4. Distance to motor STN",
-    subtitle="48 contacts; paired test uses 23 complete participant pairs",
-    x="Hemisphere",y="Distance (mm)")+theme(legend.position="none")
-save_plot(cd,"Figure_S4_distance",6,5)
 ```
 
 ## Figure S9. Robustness of CDI normalization
@@ -730,15 +709,12 @@ message("Calculated behavioral outputs: ",out,". See manuscript_reconciliation.c
 
 # Reproducibility and scope
 
-Figure 1a shows a violin/boxplot rather than the mean/CI display described in its caption.
-Figure S11 averages experimental conditions; whether “all stimulation conditions” in
-its caption includes chronic stimulation needs confirmation. Figures S9/S11/S12 have
-not been checked against every submitted value. Repeat-trial reliability is now
-calculated from separate source measurements. The corrected contact-distance cohort
-differs from the historical export and requires manuscript reconciliation.
-Lead-DBS imaging analyses are excluded.
+Outstanding manuscript checks: Figure 1a uses violin/boxplots rather than the caption's
+mean/CI display; Figure S11 includes experimental conditions only; S9/S11/S12 require
+final figure-level verification. Corrected contact statistics differ from the
+historical results. Imaging analyses are outside this workflow.
 
-The data are pseudonymized, not anonymous. The private linkage key is not included.
+Participant data are pseudonymized. The linkage key is not distributed.
 
 ```{r session}
 versions <- data.frame(package=required,
@@ -752,8 +728,8 @@ cat("<pre>",paste(capture.output(sessionInfo()),collapse="\n"),"</pre>")
 
 # Manuscript coverage
 
-This is a behavioral-analysis repository, not a full reproduction of the imaging paper.
-The numerical comparisons above cover selected reported results, not every manuscript claim.
+Coverage of the behavioral workflow is listed below. Numerical checks compare
+selected estimates with the supplied manuscript.
 
 | Manuscript item | Repository coverage |
 |---|---|
@@ -762,13 +738,13 @@ The numerical comparisons above cover selected reported results, not every manus
 | Figure 1a–d | Adjusted scores and reported comparisons reproduced; graphical layout is not pixel-identical. |
 | Figures 2–4 | External: Lead-DBS maps, fiber filtering, permutations and cross-validation are not included. |
 | Figures 5–6 | Methods illustrations, not generated by this statistical workflow. |
-| Tables S1–S3 | Coefficients and VIFs included; R-squared, ICC and ML comparisons are now also exported. |
+| Tables S1–S3 | Coefficients, VIFs, R-squared, ICC and ML comparisons. |
 | Table S4 | Testing sequence, counts and handedness included. |
 | Table S5 | Pooled/language models, fit statistics and condition tests included. |
 | Figure S1 | Recruitment flowchart not included; excluded participants are not in the shared data. |
 | Figure S2 | Separate BT03 measurements, correlations, absolute-difference ANOVA and plots included. |
 | Figure S3 | External: Lead-DBS chronic stimulation coverage maps. |
-| Figure S4 | Verified contact coordinates and paired distances included; corrected cohort differs from historical export. |
+| Figure S4 | Coordinates and distance statistics included; original images were produced in MATLAB and are not regenerated here. Corrected cohort differs from historical export. |
 | Figures S5–S8 | External: coverage maps, thresholds and alternative-connectome analyses. |
 | Figure S9 | Implemented; normalization trajectories not fully certified against the submitted plot. |
 | Figure S10 | External: Lead-DBS analyses of alternative CDI adjustment. |
@@ -777,9 +753,7 @@ The numerical comparisons above cover selected reported results, not every manus
 
 # Output files
 
-The R Markdown source contains code; **knitting produces the HTML with the results**.
-The files listed below are generated by this run. Large model objects are saved rather
-than printed in full; coefficient tables and plots appear above.
+Files generated by this run. Tables and plots are also displayed above.
 
 ```{r output-index, echo=FALSE}
 register_output(file.path(out,c("data_audit.txt","input_checksum.txt","sessionInfo.txt")))

@@ -1,9 +1,8 @@
 # Data dictionary
 
-The definitions below apply to the standard columns and their `figure1_` counterparts.
-The prefix distinguishes historical Figure 1 values, not a different unit or new participant.
-`figure1_included` is TRUE only for the observations used in Figure 1.
-`figure1_row` preserves their original analysis row order; it is not a participant identifier.
+One row per participant, hemisphere and condition. Definitions also apply to
+`figure1_` columns, which retain the original Figure 1 data. `figure1_included`
+selects those observations; `figure1_row` records their original row order.
 
 
 ## Identifiers and design
@@ -44,9 +43,8 @@ The prefix distinguishes historical Figure 1 values, not a different unit or new
 
 ## Acoustic features and CDI
 
-The master table retains raw acoustic-feature directions. Measurement scales are
-retained from the source extraction; do not infer or convert acoustic units from
-column names alone.
+Acoustic features retain their source scales and directions. Measurement units
+not specified in the source are not inferred from variable names.
 
 | Column | Feature |
 |---|---|
@@ -78,12 +76,12 @@ unchanged. In particular, repeatability uses `stdPWR.text.` whereas CDI uses
 `contact_X`, `contact_Y`, `contact_Z` are active-contact MNI coordinates in mm,
 repeated across conditions for each participant and hemisphere. There are 48 eligible
 contacts (24 per hemisphere): 23 participants contributed both leads and two
-contributed one eligible lead each. The non-included leads are not missing-data
-cases and are not imputed. Only bilateral participants enter the paired test.
-An additional participant present in the historical coordinate export is outside
-the clinical cohort and is excluded, as confirmed by the study author.
+contributed one eligible lead each. Only bilateral participants enter the paired
+test. The participant outside the clinical cohort is excluded.
 Distance is Euclidean distance to the
 original script's reference: left (−12.6, −15.0, −7.1), right (12.6, −15.0, −7.1) mm.
+The original active-contact images were produced in MATLAB. The R Markdown exports
+coordinate tables and distance statistics, not replacement contact images.
 
 ## Additional Figure 1 fields
 
@@ -97,9 +95,7 @@ globalscore ~ age + gender + language + disease_duration +
   contralateral_chargeperpulse + moca + (1 | subject_id)
 ```
 
-Fit separately for experimental and chronic observations. The chronic fit has a
-singular random-effects structure; this is recorded, not suppressed. The analysis
-refits both models and verifies residuals against the saved scores. The figures label
-these residuals adjusted CDI (%); they retain percentage-point units but are not a
-new percentage normalization. The numerical model tables use unadjusted `globalscore`
-where specified in the analysis code.
+Models are fitted separately for experimental and chronic observations; the chronic
+fit is singular. Recomputed residuals are checked against saved scores. Adjusted CDI
+retains percentage-point units, not a new percentage normalization. Model tables
+use unadjusted `globalscore` where specified.
