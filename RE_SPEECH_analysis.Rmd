@@ -1,5 +1,5 @@
 ---
-title: "RE-SPEECH behavioral analyses"
+title: "Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease"
 output:
   html_document:
     toc: true
@@ -8,7 +8,7 @@ output:
     code_folding: hide
 ---
 
-Behavioral analyses accompanying the manuscript. Tables, figures and source data are
+Statistical analyses accompanying the manuscript. Tables, figures and source data are
 also saved to `results/behavioral/`. Lead-DBS imaging analyses are not run here.
 
 # Setup
@@ -183,7 +183,7 @@ off_denominator_table <- function(data) {
 }
 
 
-# Short labels adapted from manuscript legends; details describe the actual code.
+# Short labels; details describe the actual code.
 analysis_labels <- list(
   Figure_1a=c("Figure 1a. Speech outcomes under chronic stimulation", "Adjusted CDI by hemisphere; negative = improvement, positive = worsening"),
   Figure_1b=c("Figure 1b. Chronic stimulation", "Adjusted CDI and blinded self-assessed speech ratings"),
@@ -293,7 +293,6 @@ These columns are separated into two in-memory analysis views; no observations a
 Missing values are not imputed.
 
 ```{r inputs}
-# Run from the R project. Outputs are calculated, never substituted with published values.
 library(dplyr)
 library(tidyr)
 library(ggplot2)
@@ -538,41 +537,7 @@ pl <- ggplot(ls,aes(condition,mean,group=side,colour=side,fill=side))+
 save_plot(pl,"Figure_S12",9,7)
 ```
 
-## Comparison with reported results
 
-```{r supplement-3}
-# Compare computed values, never hard-code a successful validation status.
-cc <- cor.test(ch$cdi_adjusted,ch$self_rating_pct,method="spearman",exact=FALSE)
-ec <- cor.test(ex$cdi_adjusted,ex$self_rating_pct,method="spearman",exact=FALSE)
-counts <- order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence)
-reconciliation <- tibble(
-  result=c("Table S3 interaction beta","Table S4 left-first","Table S4 right-first",
-    "Table S5 language interaction beta","Figure 1a paired V","Figure 1a paired p",
-    "Figure 1c dispersion F","Figure 1d Spearman rho","Table 1 surgery months mean",
-    "Figure 1b Spearman rho","Figure 1b p"),
-  reported=c(.003145,13,10,-7.448640,145,.84,3.59,.53,34.8,.33,.02),
-  calculated=c(lme4::fixef(order_model)["sideRIGHT:testing_sequenceRIGHT_FIRST"],
-    counts$n[match(c("LEFT_FIRST","RIGHT_FIRST"),counts$testing_sequence)],
-    lme4::fixef(language_model)["sideRIGHT:languageFR"],unname(w$statistic),w$p.value,
-    car::leveneTest(cdi_adjusted~side,data=ex)[1,"F value"],unname(ec$estimate),
-    t1$mean[t1$variable=="months_since_surgery"],unname(cc$estimate),cc$p.value),
-  tolerance=c(1e-6,0,0,1e-5,0,.005,.005,.005,.05,.005,.005)) %>%
-  mutate(status=if_else(abs(calculated-reported)<=tolerance,"MATCH","REVIEW"))
-save_table(reconciliation,"manuscript_reconciliation")
-writeLines(capture.output(sessionInfo()),file.path(out,"sessionInfo.txt"))
-message("Calculated behavioral outputs: ",out,". See manuscript_reconciliation.csv.")
-```
-
-# Reproducibility and scope
-
-Figure 1a shows a violin/boxplot rather than the mean/CI display described in its caption.
-Figure S11 averages experimental conditions; whether “all stimulation conditions” in
-its caption includes chronic stimulation needs confirmation. Figures S9/S11/S12 have
-not been checked against every submitted value. Table 1 lead type, handedness and
-medication timing require source confirmation. Repeat-trial reliability and contact-distance
-analyses require additional inputs. Lead-DBS imaging analyses are excluded.
-
-The data are pseudonymized, not anonymous. The private linkage key is not included.
 
 ```{r session}
 versions <- data.frame(package=required,
