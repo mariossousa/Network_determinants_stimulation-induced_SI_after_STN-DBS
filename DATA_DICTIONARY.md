@@ -9,7 +9,7 @@ selects those observations; `figure1_row` records their original row order.
 
 | Column | Definition |
 |---|---|
-| subject_id | Replacement participant code P001–P025; consistent across all analysis views |
+| subject_id | Replacement participant code P001–P025 |
 | side | Stimulated hemisphere, LEFT or RIGHT |
 | condition | ZERO: OFF reference; CHRONIC: chronic stimulation; BIL: bilateral condition; BT09/BT06/BT03: 0.9/0.6/0.3 mA below speech-impairment threshold; OT: threshold; AT03/AT06/AT09: 0.3/0.6/0.9 mA above threshold |
 | testing_sequence | LEFT_FIRST or RIGHT_FIRST; blank when unavailable |
@@ -33,7 +33,7 @@ selects those observations; `figure1_row` records their original row order.
 | time_since_last_dose | Recorded elapsed time since last medication dose, minutes; retained for the original model |
 | time_since_last_dose_hours | Participant-level demographic source medication interval divided by 60, for Table 1 |
 | lead_type | DIR: directional; NON_DIR: non-directional, from the clinical stimulation source |
-| handedness | LEFT or RIGHT, transcribed from submitted Supplementary Table S4 |
+| handedness | LEFT or RIGHT |
 | most_affect_side | Clinically most affected body side |
 | chr_amp | Chronic amplitude matched to participant and hemisphere, mA |
 | chr_wid | Chronic pulse width, microseconds |

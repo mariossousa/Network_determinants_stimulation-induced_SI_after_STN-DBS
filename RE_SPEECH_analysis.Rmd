@@ -1,5 +1,5 @@
 ---
-title: "RE-SPEECH behavioral analyses"
+title: "Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease"
 output:
   html_document:
     toc: true
@@ -8,7 +8,7 @@ output:
     code_folding: show
 ---
 
-Behavioral analyses and contact-distance statistics for RE-SPEECH, ordered by
+Statistical analyses and contact-distance comparisons for RE-SPEECH, ordered by
 manuscript table and figure number. Imaging analyses were performed in Lead-DBS;
 active-contact images were generated in MATLAB.
 
@@ -185,7 +185,7 @@ off_denominator_table <- function(data) {
 }
 
 
-# Short labels adapted from manuscript legends; details describe the actual code.
+# Short labels; details describe the actual code.
 analysis_labels <- list(
   Figure_1a=c("Figure 1a. Speech outcomes under chronic stimulation", "Adjusted CDI by hemisphere; negative = improvement, positive = worsening"),
   Figure_1b=c("Figure 1b. Chronic stimulation", "Adjusted CDI and blinded self-assessed speech ratings"),
@@ -293,7 +293,6 @@ The `figure1_` columns retain the original Figure 1 covariates and scores;
 `figure1_included` selects its 379 observations. Missing values are not imputed.
 
 ```{r inputs}
-# Run from the R project. Outputs are calculated, never substituted with published values.
 library(dplyr)
 library(tidyr)
 library(ggplot2)
@@ -682,7 +681,6 @@ pl <- ggplot(ls,aes(condition,mean,group=side,colour=side,fill=side))+
 save_plot(pl,"Figure_S12",9,7)
 ```
 
-## Comparison with reported results
 
 ```{r supplement-3}
 # Compare computed values, never hard-code a successful validation status.
