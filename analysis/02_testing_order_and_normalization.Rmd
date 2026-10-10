@@ -1,5 +1,5 @@
 ---
-title: "RE-SPEECH: reviewer-requested sensitivity analyses"
+title: "RE-SPEECH: hemisphere testing order and CDI normalization"
 author: "Mario Sousa"
 output:
   html_document:

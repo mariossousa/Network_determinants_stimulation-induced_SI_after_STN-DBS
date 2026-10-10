@@ -1,63 +1,32 @@
-# RE-SPEECH analysis code
+# RE-SPEECH
 
-**Manuscript reconciliation status: development draft.** Read `docs/manuscript_to_code_audit.md` before running or depositing this archive. The manuscript review identifies missing analyses and unresolved outcome definitions; syntax checks do not establish reproduction of the paper's numerical results. No patient data or manuscript text is included in this code archive.
+Analysis code for **Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease**.
 
-This repository contains the statistical code supporting the RE-SPEECH manuscript. It is deliberately analysis-focused: the workflow begins with a frozen, de-identified analysis table and does not reproduce the internal clinical-database assembly process.
+## Open the analyses
 
-## Reproducible workflow
+| File | Contents |
+|---|---|
+| [01 Primary analysis](analysis/01_primary_analysis.Rmd) | Cohort description, condition dose-response mixed model, estimated marginal means, diagnostics and condition profiles |
+| [02 Testing order and normalization](analysis/02_testing_order_and_normalization.Rmd) | Hemisphere × testing-sequence model, participant plots, OFF-reference distributions and CDI normalization sensitivity |
+| [03 Imaging outcomes](analysis/03_imaging_outcomes.Rmd) | Derivation and export of adjusted CDI and individual speech-feature outcomes |
 
-1. Place the de-identified input file at `data/re_speech_analysis.csv`.
-2. Review the required fields in `data/README.md`.
-3. Open `RE_SPEECH_Nature_Communications.Rproj`.
-4. Install the packages declared in `DESCRIPTION`.
-5. Run `source("run_all.R")` from the project root.
+These files contain the available R analyses. Reproduction of all manuscript results is still being verified. Lead-DBS spatial mapping and imaging cross-validation are not executed by these notebooks.
 
-The workflow renders, in order:
+## Run in RStudio
 
-- `analysis/01_primary_analysis.Rmd`: cohort description, manuscript Table 2 dose-response mixed model, estimated marginal means, and diagnostics.
-- `analysis/01b_reported_secondary_analyses.Rmd`: chronic and experimental CDI summaries, objective-subjective correlations, repeatability, language sensitivity, and contact-distance analyses.
-- `analysis/02_reviewer_sensitivity_analyses.Rmd`: hemisphere testing-order interaction and CDI normalization robustness analyses.
-- `analysis/03_imaging_outcomes.Rmd`: prespecified residualized CDI and individual speech-feature outcomes used for imaging.
+1. Open [RE_SPEECH_Nature_Communications.Rproj](RE_SPEECH_Nature_Communications.Rproj).
+2. Place the analysis dataset at `data/re_speech_analysis.csv`; see the [data instructions](data/README.md) and [variable dictionary](data/schema.csv).
+3. Install the dependencies listed in [DESCRIPTION](DESCRIPTION).
+4. Open an analysis above to inspect its code, or run all three from the project root:
 
-All generated material is written to `results/`. No results are read back as inputs.
+```r
+source("run_all.R")
+```
 
-## What was intentionally excluded
+Reports are saved in `results/`, figures in `results/figures/`, tables in `results/tables/`, and model objects in `results/models/`. Shared functions are in [R/functions.R](R/functions.R).
 
-The original working project contains essential research records as well as exploratory and administrative material. The following are not part of the publication workflow:
+## Data and software
 
-- manual spreadsheet corrections and database-merging notebooks;
-- duplicated, dated, and superseded analysis notebooks;
-- `.RData`, `.Rhistory`, `.Rproj.user`, caches, and rendered temporary files;
-- hard-coded local paths and local Lead-DBS/NIfTI manifests;
-- patient dates, names, medical-record fields, and other direct identifiers;
-- stepwise model selection and repeated versions of the same plot;
-- intermediate figures and tables produced during exploration.
+Extracted study data are available upon reasonable request from the corresponding author, as described in the manuscript. Raw voice recordings are not publicly available for privacy reasons. Participant data are not included in this repository.
 
-The frozen input must therefore be created and quality-controlled before release. This separation prevents local database operations from silently changing the published analysis.
-
-## Statistical principles
-
-- The primary outcome is the unadjusted Composite Dysarthria Index (CDI), `globalscore`.
-- Repeated observations are handled using a participant random intercept.
-- Experimental condition is modeled categorically in its prespecified order.
-- Missing model variables are handled by explicit complete-case selection, with the retained sample reported for every model.
-- Lead-DBS cross-validation holds out an entire participant, not a single observation.
-- Automated backward selection is not used.
-- The testing-order sensitivity model contains the direct `side × testing_sequence` interaction requested during peer review.
-- Imaging residuals are secondary derived outcomes; they are not substituted for the CDI in the primary behavioral model.
-
-## Data availability and privacy
-
-`subject_id` must be a study-specific pseudonym. Before depositing data, confirm that sharing the row-level table is permitted by the consent, ethics approval, and journal data-availability agreement. If row-level data cannot be shared, deposit the code, data dictionary, and an access procedure rather than identifiable source data.
-
-## Software environment
-
-Package requirements are listed in `DESCRIPTION`. The rendered analysis records `sessionInfo()` so that the exact R and package versions used for the publication are preserved. For the final archived release, create and commit an `renv.lock` file from the machine used to generate the reported results.
-
-## Before public release
-
-- Verify the outcome direction and all condition labels against the manuscript.
-- Replace the placeholder author and repository information in `DESCRIPTION`.
-- Add the approved software license.
-- Confirm that the frozen CSV contains no direct identifiers or local filesystem paths.
-- Render all notebooks in a clean R session and compare every reported value with the manuscript.
+Each rendered notebook records its R and package versions with `sessionInfo()`. The code is currently a development version; a software license and a frozen software environment remain to be finalized before public release.

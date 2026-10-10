@@ -22,7 +22,7 @@ dir.create(here::here("results", "models"), recursive = TRUE, showWarnings = FAL
 
 notebooks <- c(
   "01_primary_analysis.Rmd",
-  "02_reviewer_sensitivity_analyses.Rmd",
+  "02_testing_order_and_normalization.Rmd",
   "03_imaging_outcomes.Rmd"
 )
 
