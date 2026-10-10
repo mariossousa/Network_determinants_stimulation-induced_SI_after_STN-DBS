@@ -5,7 +5,7 @@ output:
     toc: true
     toc_depth: 2
     number_sections: true
-    code_folding: hide
+    code_folding: show
 ---
 
 Statistical analyses accompanying the manuscript. Tables, figures and source data are
@@ -17,6 +17,11 @@ Keep this document and `RE_SPEECH_data.csv` in the same folder. Open this docume
 RStudio and click **Knit**, or use `rmarkdown::render("RE_SPEECH_analysis.Rmd")`.
 Install missing packages with `install.packages()` using the names in `required` below.
 They are not installed automatically.
+
+Code and results are visible in the knitted HTML. Each table is also saved as CSV,
+each plot as PNG/PDF, and fitted models as RDS with text summaries. See the final
+output index for files created by this run. Variable definitions are in
+[DATA_DICTIONARY.md](DATA_DICTIONARY.md).
 
 ```{r setup}
 knitr::opts_chunk$set(echo=TRUE,message=FALSE,warning=TRUE,error=FALSE,
@@ -247,7 +252,8 @@ audit_data <- function(output_directory) {
     allowed <- list(subject_id=unique(x$subject_id),side=c("LEFT","RIGHT"),
       condition=c(condition_levels,"ZERO","BIL","CHRONIC"),gender=c("F","M"),
       language=c("DE","FR"),most_affect_side=c("left","right","LEFT","RIGHT"),
-      testing_sequence=c("LEFT_FIRST","RIGHT_FIRST"))
+      testing_sequence=c("LEFT_FIRST","RIGHT_FIRST"),
+      lead_type=c("DIR","NON_DIR"),handedness=c("LEFT","RIGHT"))
     for (v in names(x)[vapply(x,is.character,logical(1))]) {
       if (is.null(allowed[[v]]) || any(!is.na(x[[v]]) & !x[[v]] %in% allowed[[v]]))
         stop("Unexpected text/category in ",f,": ",v,". Review before sharing.")
@@ -302,8 +308,12 @@ library(here)
 set.seed(1234)
 out <- here("results","behavioral")
 dir.create(out,recursive=TRUE,showWarnings=FALSE)
+output_files <- character()
+register_output <- function(path) output_files <<- unique(c(output_files,path))
 save_table <- function(x,name) {
-  write.csv(x,file.path(out,paste0(name,".csv")),row.names=FALSE)
+  path <- file.path(out,paste0(name,".csv"))
+  write.csv(x,path,row.names=FALSE)
+  register_output(path)
   caption <- label_for_output(name)
   caption <- if(is.null(caption)) gsub("_"," ",name) else paste(caption,collapse=". ")
   cat("\n\n",as.character(knitr::kable(x,format="html",digits=4,caption=caption)),"\n\n")
@@ -313,15 +323,53 @@ save_plot <- function(p,name,w=9,h=5) {
   print(p)
   ggsave(file.path(out,paste0(name,".png")),p,width=w,height=h,dpi=300)
   ggsave(file.path(out,paste0(name,".pdf")),p,width=w,height=h)
+  register_output(file.path(out,paste0(name,c(".png",".pdf"))))
 }
 d <- read_analysis_inputs()$master %>%
   mutate(time_since_surgery=days_since_surgery/365.25) %>% standardize_analysis_data()
 stopifnot(!anyDuplicated(d[c("subject_id","side","condition")]))
 e <- experimental_data(d)
 fit <- function(f,data) fit_complete_case_lmer(f,data,reml=TRUE)
+save_model <- function(m,name) {
+  path <- file.path(out,paste0(name,"_model.rds"))
+  saveRDS(m,path)
+  report <- file.path(out,paste0(name,"_model.txt"))
+  writeLines(c(paste("Formula:",paste(deparse(formula(m)),collapse=" ")),
+    capture.output(summary(m))),report)
+  register_output(c(path,report))
+}
 export_model <- function(m,name) {
+  save_model(m,name)
   save_table(tidy(m,effects="fixed",conf.int=TRUE),name)
   save_table(model_sample(m),paste0(name,"_sample"))
+}
+
+# R-squared and ICC for a Gaussian random-intercept model.
+# Likelihood-ratio comparisons use ML and the same complete observations.
+model_fit_statistics <- function(m,name,test_condition=FALSE) {
+  mf <- model.frame(m)
+  fixed_variance <- var(as.numeric(predict(m,re.form=NA)))
+  random_variance <- sum(vapply(lme4::VarCorr(m),function(v) sum(diag(v)),numeric(1)))
+  residual_variance <- sigma(m)^2
+  total <- fixed_variance+random_variance+residual_variance
+  save_table(tibble(marginal_R2=fixed_variance/total,
+    conditional_R2=(fixed_variance+random_variance)/total,
+    ICC=random_variance/(random_variance+residual_variance)),paste0(name,"fit_statistics"))
+  full_ml <- lme4::lmer(formula(m),data=mf,REML=FALSE,
+    control=lme4::lmerControl(optimizer="bobyqa",optCtrl=list(maxfun=2e5)))
+  null_ml <- lme4::lmer(globalscore~1+(1|subject_id),data=mf,REML=FALSE)
+  comparisons <- list(full_vs_null=anova(null_ml,full_ml))
+  if(test_condition) {
+    # The manuscript's omnibus values are Type II Wald tests, not ML comparisons.
+    wald <- car::Anova(m,type=2,test.statistic="Chisq")["condition",]
+    save_table(tibble(test="Type II Wald",chisq=wald$Chisq,df=wald$Df,
+      p=wald[["Pr(>Chisq)"]]),paste0(name,"condition_Wald"))
+  }
+  for(n in names(comparisons)) {
+    z <- comparisons[[n]]
+    save_table(tibble(comparison=n,chisq=z$Chisq[2],df=z$Df[2],p=z[["Pr(>Chisq)"]][2]),
+      paste0(name,n))
+  }
 }
 
 audit_data(out)
@@ -337,14 +385,14 @@ accompany each model. Surgery duration uses days / 30 for months in Table 1 and 
 
 ```{r table-0}
 # Table 1: continuous and categorical data; one record per participant.
-# Visit-specific time since last dose is reported separately to avoid arbitrary selection.
+# Medication timing is the participant-level demographic source value, converted to hours.
 p <- d %>% filter(condition=="ZERO") %>% arrange(subject_id,visit) %>%
   distinct(subject_id,.keep_all=TRUE) %>% mutate(months_since_surgery=days_since_surgery/30)
-vars <- c("age","onset_age","disease_duration","months_since_surgery","moca","ledd","ledd_ago","mdsupdrsIII")
+vars <- c("age","onset_age","disease_duration","months_since_surgery","moca","ledd","ledd_ago","mdsupdrsIII","time_since_last_dose_hours")
 t1 <- bind_rows(lapply(vars,function(v) tibble(variable=v,n=sum(!is.na(p[[v]])),
   mean=mean(p[[v]],na.rm=TRUE),sd=sd(p[[v]],na.rm=TRUE))))
 save_table(t1,"Table_1_continuous")
-save_table(bind_rows(lapply(c("gender","language"),function(v)
+save_table(bind_rows(lapply(c("gender","language","lead_type","handedness"),function(v)
   p %>% count(category=as.character(.data[[v]])) %>% mutate(variable=v,percent=100*n/sum(n)))),"Table_1_categories")
 save_table(d %>% distinct(subject_id,side,chr_amp,chr_wid,chr_freq) %>% group_by(side) %>%
   summarise(across(c(chr_amp,chr_wid,chr_freq),list(mean=~mean(.x,na.rm=TRUE),sd=~sd(.x,na.rm=TRUE))),.groups="drop"),"Table_1_stimulation")
@@ -385,6 +433,7 @@ for (population in c("experimental","chronic")) {
   ii <- if(population=="experimental") figure_data$condition %in% condition_levels else figure_data$condition=="CHRONIC"
   z <- droplevels(figure_data[ii,])
   m <- lmer(globalscore~age+gender+language+disease_duration+contralateral_chargeperpulse+moca+(1|subject_id),data=z,na.action=na.exclude)
+  save_model(m,paste0("Figure_1_adjustment_",population))
   calculated <- as.numeric(residuals(m))
   difference <- max(abs(calculated-z[[score_name]]),na.rm=TRUE)
   if(!is.finite(difference)||difference>1e-6) stop("Original CDI does not reproduce for ",population)
@@ -404,6 +453,7 @@ pa <- ggplot(ch,aes(side,cdi_adjusted,fill=side))+geom_violin(alpha=.35,colour=N
   labs(x="Chronic stimulation",y="Adjusted CDI (%)")+theme(legend.position="none")
 save_plot(pa,"Figure_1a",6,4)
 summary <- mean_ci(ex,"cdi_adjusted",c("condition","side"))
+save_table(summary,"Figure_1c_summary")
 pc <- ggplot(summary,aes(condition,mean,group=side,colour=side,fill=side))+
   geom_ribbon(aes(ymin=lower,ymax=upper),alpha=.25,colour=NA)+geom_line()+geom_point()+
   geom_hline(yintercept=0,linetype=2,colour="grey60")+facet_wrap(~side)+
@@ -445,6 +495,7 @@ factors <- fit(globalscore ~ side+gender+age+language+disease_duration+days_sinc
   ledd+visit+moca+time_since_last_dose+contralateral_chargeperpulse+chr_amp+
   most_affect_side+mdsupdrsIII+(1|subject_id),e)
 export_model(factors,"Table_S1")
+model_fit_statistics(factors,"Table_S1_")
 vif <- car::vif(lm(lme4::nobars(formula(factors)),data=model.frame(factors)))
 save_table(data.frame(term=names(vif),VIF=as.numeric(vif)),"Table_S2")
 ```
@@ -458,7 +509,8 @@ order_data <- e %>% filter(subject_id %in% bilateral) %>%
   mutate(testing_sequence=factor(testing_sequence,levels=c("LEFT_FIRST","RIGHT_FIRST")))
 order_model <- fit(globalscore ~ condition+side*testing_sequence+contralateral_chargeperpulse+(1|subject_id),order_data)
 export_model(order_model,"Table_S3")
-save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence) %>%
+model_fit_statistics(order_model,"Table_S3_")
+save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence,handedness) %>%
   mutate(bilateral=subject_id %in% bilateral),"Table_S4")
 save_table(order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence),"Table_S4_sequence_counts")
 ```
@@ -469,12 +521,118 @@ save_table(order_data %>% distinct(subject_id,testing_sequence) %>% count(testin
 # S5: pooled interaction and language-specific models.
 language_model <- fit(globalscore ~ condition+side*language+contralateral_chargeperpulse+(1|subject_id),e)
 export_model(language_model,"Table_S5_pooled")
-for(lang in levels(e$language)) export_model(fit(globalscore ~ condition+side+contralateral_chargeperpulse+(1|subject_id),
-  filter(e,language==lang)),paste0("Table_S5_",lang))
+model_fit_statistics(language_model,"Table_S5_pooled_",TRUE)
+for(lang in levels(e$language)) {
+  lang_model <- fit(globalscore ~ condition+side+contralateral_chargeperpulse+(1|subject_id),filter(e,language==lang))
+  export_model(lang_model,paste0("Table_S5_",lang))
+  model_fit_statistics(lang_model,paste0("Table_S5_",lang,"_"),TRUE)
+}
 save_table(check,"reproduction_checks")
 ```
 
 # Supplementary figures
+
+## Figure S2. Repeatability of speech measurements
+
+Separate BT03 repetitions are compared within each hemisphere. The repeatability
+source uses `stdPWR.text.` for intensity variability; CDI calculation uses
+`Int_std_read`. These variables are not substituted for one another.
+Correlations are Spearman tests; the absolute-difference ANOVA follows the
+supplementary caption. Its independent-group assumption does not account for
+participants contributing both hemispheres, so it should be interpreted cautiously.
+
+```{r repeatability}
+repeat_features <- c("HNR.phonationA.","VOT.ddk.","MPT.phonationA.",
+  "stdF0.text.","stdPWR.text.","ArticulationRate.text.","LTAS_skew_read")
+bt <- d %>% filter(condition=="BT03")
+repeats <- bind_rows(lapply(repeat_features,function(f) {
+  tibble(subject_id=bt$subject_id,side=bt$side,feature=f,
+    trial1=bt[[paste0("repeat_",f,"_BT03_1")]],
+    trial2=bt[[paste0("repeat_",f,"_BT03_2")]])
+})) %>% filter(is.finite(trial1),is.finite(trial2)) %>%
+  mutate(absolute_difference=abs(trial2-trial1))
+stopifnot(!anyDuplicated(repeats[c("subject_id","side","feature")]))
+repeat_stats <- repeats %>% group_by(feature,side) %>% group_modify(~{
+  ct <- cor.test(.x$trial1,.x$trial2,method="spearman",exact=FALSE)
+  tibble(n=nrow(.x),rho=unname(ct$estimate),p=ct$p.value)
+}) %>% ungroup()
+save_table(repeats,"Figure_S2_source_data")
+save_table(repeat_stats,"Figure_S2_correlations")
+repeat_anova <- bind_rows(lapply(repeat_features,function(f) {
+  m <- lm(absolute_difference~side,data=filter(repeats,feature==f))
+  save_model(m,paste0("Figure_S2_",make.names(f),"_difference"))
+  a <- anova(m)
+  tibble(feature=f,n=nobs(m),F=a$`F value`[1],df1=a$Df[1],
+    df2=a$Df[2],p=a$`Pr(>F)`[1])
+}))
+save_table(repeat_anova,"Figure_S2_absolute_difference_ANOVA")
+pr <- ggplot(repeats,aes(trial1,trial2,colour=side))+
+  geom_abline(slope=1,intercept=0,linetype=2,colour="grey60")+
+  geom_point(alpha=.75)+facet_wrap(vars(feature,side),scales="free",ncol=4)+
+  scale_colour_manual(values=cols)+
+  labs(title="Figure S2a. Repeatability of speech measurements",
+    subtitle="BT03 repetition 1 versus repetition 2, by hemisphere",
+    x="First repetition (source units)",y="Second repetition (source units)")+
+  theme(legend.position="bottom")
+save_plot(pr,"Figure_S2a",12,10)
+pd <- ggplot(repeats,aes(side,absolute_difference,fill=side))+
+  geom_violin(alpha=.3,colour=NA)+geom_boxplot(width=.2,outlier.shape=NA)+
+  geom_jitter(width=.07,size=1.4)+facet_wrap(~feature,scales="free_y",ncol=3)+
+  scale_fill_manual(values=cols)+labs(title="Figure S2b. Between-repetition variability",
+    subtitle="Absolute differences between BT03 repetitions",
+    x="Hemisphere",y="Absolute difference (source units)")+theme(legend.position="none")
+save_plot(pd,"Figure_S2b",10,8)
+```
+
+## Figure S4. Active-contact location and distance to motor STN
+
+Coordinates are matched using participant identifiers, not row position. The
+verified clinical cohort has 48 eligible contacts (24 per hemisphere): 23 participants
+contributed both leads and two contributed one eligible lead each. The latter are
+not missing-data cases; they contribute to descriptive plots but not the paired test.
+The additional participant in the historical distance export is excluded, as
+confirmed by the study author. This corrected comparison differs from the manuscript. Reference
+points from the original coordinate script are (−12.6, −15.0, −7.1) mm on the left
+and (12.6, −15.0, −7.1) mm on the right. Dispersion is shown descriptively with the
+original Brown–Forsythe test, whose independence assumption does not model pairing.
+
+```{r contact-distances}
+contacts <- d %>% distinct(subject_id,side,contact_X,contact_Y,contact_Z) %>%
+  filter(is.finite(contact_X),is.finite(contact_Y),is.finite(contact_Z)) %>%
+  mutate(distance_mm=sqrt((contact_X-if_else(side=="LEFT",-12.6,12.6))^2+
+    (contact_Y+15)^2+(contact_Z+7.1)^2))
+stopifnot(!anyDuplicated(contacts[c("subject_id","side")]))
+stopifnot(nrow(contacts)==48L,n_distinct(contacts$subject_id)==25L,
+  all(table(contacts$side)==24L))
+contact_pairs <- contacts %>% select(subject_id,side,distance_mm) %>%
+  pivot_wider(names_from=side,values_from=distance_mm) %>% drop_na(LEFT,RIGHT)
+stopifnot(nrow(contact_pairs)==23L)
+cw <- wilcox.test(contact_pairs$LEFT,contact_pairs$RIGHT,paired=TRUE,exact=FALSE)
+cl <- car::leveneTest(distance_mm~side,data=contacts,center=median)
+save_table(contacts,"Figure_S4_source_data")
+save_table(contact_pairs,"Figure_S4_complete_pairs")
+save_table(tibble(contacts=nrow(contacts),pairs=nrow(contact_pairs),
+  V=unname(cw$statistic),paired_p=cw$p.value,
+  dispersion_F=cl[1,"F value"],dispersion_p=cl[1,"Pr(>F)"]),"Figure_S4_tests")
+save_table(tibble(result=c("Paired V","Paired p","Dispersion F","Dispersion p"),
+  reported=c(143,.61,1.81,.19),calculated=c(unname(cw$statistic),cw$p.value,
+    cl[1,"F value"],cl[1,"Pr(>F)"]),
+  note="Corrected cohort and identifier-based pairing; not forced to match manuscript"),
+  "Figure_S4_reconciliation")
+for(axes in list(c("contact_X","contact_Y"),c("contact_X","contact_Z"),c("contact_Y","contact_Z"))) {
+  cp <- ggplot(contacts,aes(.data[[axes[1]]],.data[[axes[2]]],colour=side))+
+    geom_point(size=2)+coord_equal()+scale_colour_manual(values=cols)+
+    labs(title="Figure S4. Active-contact coordinates",subtitle="Verified clinical cohort",
+      x=paste(axes[1],"(MNI mm)"),y=paste(axes[2],"(MNI mm)"))
+  save_plot(cp,paste0("Figure_S4_",axes[1],"_",axes[2]),7,5)
+}
+cd <- ggplot(contacts,aes(side,distance_mm,fill=side))+geom_violin(alpha=.3,colour=NA)+
+  geom_boxplot(width=.2,outlier.shape=NA)+geom_jitter(width=.07,size=1.5)+
+  scale_fill_manual(values=cols)+labs(title="Figure S4. Distance to motor STN",
+    subtitle="48 contacts; paired test uses 23 complete participant pairs",
+    x="Hemisphere",y="Distance (mm)")+theme(legend.position="none")
+save_plot(cd,"Figure_S4_distance",6,5)
+```
 
 ## Figure S9. Robustness of CDI normalization
 
@@ -491,10 +649,14 @@ floored$cdi_adjusted <- as.numeric(residuals(baseline_model))
 floor_model <- lmer(globalscore_recomputed ~ age+gender+language+disease_duration+moca+
   contralateral_chargeperpulse+(1|subject_id),data=floored,na.action=na.exclude)
 floored$cdi_floor_adjusted <- as.numeric(residuals(floor_model))
+save_model(baseline_model,"Figure_S9_original")
+save_model(floor_model,"Figure_S9_floor")
+save_table(tibble(feature=names(floors),floor=unname(floors)),"Figure_S9_floors")
 norm_long <- tibble(condition=floored$condition,side=floored$side,Original=floored$cdi_adjusted,
                    Floor_p10=floored$cdi_floor_adjusted) %>% filter(condition %in% condition_levels) %>%
   mutate(condition=factor(condition,levels=condition_levels)) %>% pivot_longer(c(Original,Floor_p10),names_to="method",values_to="score")
 ns <- mean_ci(norm_long,"score",c("condition","side","method"))
+save_table(ns,"Figure_S9_summary")
 pn <- ggplot(ns,aes(condition,mean,group=method,colour=method,fill=method))+
   geom_ribbon(aes(ymin=lower,ymax=upper),alpha=.15,colour=NA)+geom_line()+geom_point()+
   facet_wrap(~side)+labs(y="Adjusted CDI (%)",x="Condition")
@@ -513,6 +675,7 @@ save_plot(po,"Figure_S9a",10,7)
 # S11: descriptive bilateral participant means.
 os <- order_data %>% group_by(subject_id,testing_sequence,side) %>%
   summarise(score=mean(globalscore),.groups="drop")
+save_table(os,"Figure_S11_participant_means")
 pp <- ggplot(os,aes(side,score,group=subject_id))+geom_line(colour="grey60",alpha=.5)+
   geom_point(aes(colour=side))+facet_wrap(~testing_sequence)+scale_colour_manual(values=cols)+
   stat_summary(aes(group=side),fun.data=mean_cl_normal,geom="errorbar",width=.12)+
@@ -528,8 +691,10 @@ save_plot(pp,"Figure_S11")
 language_data <- experimental_data(d)
 lm_lang <- lmer(globalscore~age+gender+disease_duration+contralateral_chargeperpulse+moca+(1|subject_id),data=language_data,na.action=na.exclude)
 language_data$cdi_language_adjusted <- as.numeric(residuals(lm_lang))
+save_model(lm_lang,"Figure_S12_adjustment")
 ls <- mean_ci(language_data,
               "cdi_language_adjusted",c("condition","side","language"))
+save_table(ls,"Figure_S12_summary")
 pl <- ggplot(ls,aes(condition,mean,group=side,colour=side,fill=side))+
   geom_ribbon(aes(ymin=lower,ymax=upper),alpha=.2,colour=NA)+geom_point()+geom_line()+
   facet_grid(language~side)+scale_colour_manual(values=cols)+scale_fill_manual(values=cols)+
@@ -538,6 +703,40 @@ save_plot(pl,"Figure_S12",9,7)
 ```
 
 
+```{r supplement-3}
+# Compare computed values, never hard-code a successful validation status.
+cc <- cor.test(ch$cdi_adjusted,ch$self_rating_pct,method="spearman",exact=FALSE)
+ec <- cor.test(ex$cdi_adjusted,ex$self_rating_pct,method="spearman",exact=FALSE)
+counts <- order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence)
+reconciliation <- tibble(
+  result=c("Table S3 interaction beta","Table S4 left-first","Table S4 right-first",
+    "Table S5 language interaction beta","Figure 1a paired V","Figure 1a paired p",
+    "Figure 1c dispersion F","Figure 1d Spearman rho","Table 1 surgery months mean",
+    "Figure 1b Spearman rho","Figure 1b p"),
+  reported=c(.003145,13,10,-7.448640,145,.84,3.59,.53,34.8,.33,.02),
+  calculated=c(lme4::fixef(order_model)["sideRIGHT:testing_sequenceRIGHT_FIRST"],
+    counts$n[match(c("LEFT_FIRST","RIGHT_FIRST"),counts$testing_sequence)],
+    lme4::fixef(language_model)["sideRIGHT:languageFR"],unname(w$statistic),w$p.value,
+    car::leveneTest(cdi_adjusted~side,data=ex)[1,"F value"],unname(ec$estimate),
+    t1$mean[t1$variable=="months_since_surgery"],unname(cc$estimate),cc$p.value),
+  tolerance=c(1e-6,0,0,1e-5,0,.005,.005,.005,.05,.005,.005)) %>%
+  mutate(status=if_else(abs(calculated-reported)<=tolerance,"MATCH","REVIEW"))
+save_table(reconciliation,"manuscript_reconciliation")
+writeLines(capture.output(sessionInfo()),file.path(out,"sessionInfo.txt"))
+message("Calculated behavioral outputs: ",out,". See manuscript_reconciliation.csv.")
+```
+
+# Reproducibility and scope
+
+Figure 1a shows a violin/boxplot rather than the mean/CI display described in its caption.
+Figure S11 averages experimental conditions; whether “all stimulation conditions” in
+its caption includes chronic stimulation needs confirmation. Figures S9/S11/S12 have
+not been checked against every submitted value. Repeat-trial reliability is now
+calculated from separate source measurements. The corrected contact-distance cohort
+differs from the historical export and requires manuscript reconciliation.
+Lead-DBS imaging analyses are excluded.
+
+The data are pseudonymized, not anonymous. The private linkage key is not included.
 
 ```{r session}
 versions <- data.frame(package=required,
@@ -549,86 +748,42 @@ writeLines(capture.output(sessionInfo()),file.path(out,"sessionInfo.txt"))
 cat("<pre>",paste(capture.output(sessionInfo()),collapse="\n"),"</pre>")
 ```
 
-# Data dictionary
+# Manuscript coverage
 
-The definitions below apply to the standard columns and their `figure1_` counterparts.
-The prefix distinguishes historical Figure 1 values, not a different unit or new participant.
-`figure1_included` is TRUE only for the observations used in Figure 1.
-`figure1_row` preserves their original analysis row order; it is not a participant identifier.
+This is a behavioral-analysis repository, not a full reproduction of the imaging paper.
+The numerical comparisons above cover selected reported results, not every manuscript claim.
 
-
-## Identifiers and design
-
-| Column | Definition |
+| Manuscript item | Repository coverage |
 |---|---|
-| subject_id | Replacement participant code P001–P025; consistent across both files |
-| side | Stimulated hemisphere, LEFT or RIGHT |
-| condition | ZERO: OFF reference; CHRONIC: chronic stimulation; BIL: bilateral condition; BT09/BT06/BT03: 0.9/0.6/0.3 mA below speech-impairment threshold; OT: threshold; AT03/AT06/AT09: 0.3/0.6/0.9 mA above threshold |
-| testing_sequence | LEFT_FIRST or RIGHT_FIRST; blank when unavailable |
-| visit | Recorded hemisphere-assessment visit/sequence indicator |
-| order | Recorded within-session assessment order |
+| Table 1 | Demographic and stimulation summaries, verified lead type and medication timing included. |
+| Table 2 | Model and coefficients reproduced. |
+| Figure 1a–d | Adjusted scores and reported comparisons reproduced; graphical layout is not pixel-identical. |
+| Figures 2–4 | External: Lead-DBS maps, fiber filtering, permutations and cross-validation are not included. |
+| Figures 5–6 | Methods illustrations, not generated by this statistical workflow. |
+| Tables S1–S3 | Coefficients and VIFs included; R-squared, ICC and ML comparisons are now also exported. |
+| Table S4 | Testing sequence, counts and handedness included. |
+| Table S5 | Pooled/language models, fit statistics and condition tests included. |
+| Figure S1 | Recruitment flowchart not included; excluded participants are not in the shared data. |
+| Figure S2 | Separate BT03 measurements, correlations, absolute-difference ANOVA and plots included. |
+| Figure S3 | External: Lead-DBS chronic stimulation coverage maps. |
+| Figure S4 | Verified contact coordinates and paired distances included; corrected cohort differs from historical export. |
+| Figures S5–S8 | External: coverage maps, thresholds and alternative-connectome analyses. |
+| Figure S9 | Implemented; normalization trajectories not fully certified against the submitted plot. |
+| Figure S10 | External: Lead-DBS analyses of alternative CDI adjustment. |
+| Figure S11 | Implemented for experimental conditions; caption population needs confirmation. |
+| Figure S12 | Implemented; not fully certified against the submitted plot. |
 
-## Clinical and stimulation variables
+# Output files
 
-| Column | Definition |
-|---|---|
-| gender | Recorded sex category, F or M |
-| age | Age, years |
-| language | Assessment language, DE (German) or FR (French) |
-| onset_age | Age at disease onset, years |
-| disease_duration | Disease duration, years |
-| days_since_surgery | Time since DBS surgery, days; Table 1 months = days / 30 |
-| ledd | Levodopa-equivalent daily dose |
-| ledd_ago | Dopamine-agonist component of levodopa-equivalent daily dose |
-| mdsupdrsIII | MDS-UPDRS part III score |
-| moca | Montreal Cognitive Assessment score |
-| time_since_last_dose | Recorded elapsed time since last medication dose; original stored units retained and require confirmation before interpretation or conversion |
-| most_affect_side | Clinically most affected body side |
-| chr_amp | Chronic amplitude matched to participant and hemisphere, mA |
-| chr_wid | Chronic pulse width, microseconds |
-| chr_freq | Chronic stimulation frequency, Hz |
-| contralateral_chargeperpulse | Contralateral amplitude × pulse width; mA × microseconds (numerically nC) |
-| subsp | Original subjective speech-rating value; source scale retained |
+The R Markdown source contains code; **knitting produces the HTML with the results**.
+The files listed below are generated by this run. Large model objects are saved rather
+than printed in full; coefficient tables and plots appear above.
 
-## Acoustic features and CDI
-
-The master table retains raw acoustic-feature directions. Measurement scales are
-retained from the source extraction; do not infer or convert acoustic units from
-column names alone.
-
-| Column | Feature |
-|---|---|
-| ArticulationRate.text. | Articulation rate during reading |
-| HNR.phonationA. | Harmonics-to-noise ratio during sustained phonation |
-| LTAS_skew_read | Long-term average spectrum skewness during reading |
-| MPT.phonationA. | Maximum phonation time |
-| stdF0.text. | Fundamental-frequency variability during reading |
-| Int_std_read | Intensity variability during reading |
-| VOT.ddk. | Voice onset time during diadochokinesis |
-| globalscore | Unadjusted OFF-normalized Composite Dysarthria Index, percent |
-
-For each participant and hemisphere, the ZERO observation supplies the reference.
-Articulation rate, HNR, MPT, stdF0 and intensity variability are multiplied by −1
-before normalization. Each component is `100 * (feature - OFF) / abs(OFF)`.
-The CDI averages available normalized components. Positive values indicate worsening
-and negative values improvement under this direction convention. The workflow checks
-that this calculation reproduces the stored unadjusted CDI.
-
-## Additional Figure 1 fields
-
-| Column | Definition |
-|---|---|
-| subsp_norm | Original saved OFF-normalized subjective speech score, percent; upstream normalization is not reconstructed by the shared workflow |
-| cleaned_globalscore_agegendlangddchargemoca | Saved conditional residual of the adjustment model below |
-
-```r
-globalscore ~ age + gender + language + disease_duration +
-  contralateral_chargeperpulse + moca + (1 | subject_id)
+```{r output-index, echo=FALSE}
+register_output(file.path(out,c("data_audit.txt","input_checksum.txt","sessionInfo.txt")))
+stopifnot(all(file.exists(output_files)))
+index <- data.frame(file=basename(output_files),path=file.path("results","behavioral",basename(output_files)))
+write.csv(index,file.path(out,"output_index.csv"),row.names=FALSE)
+cat(as.character(knitr::kable(data.frame(file=paste0('<a href="',index$path,'">',index$file,'</a>')),
+  format="html",escape=FALSE)),sep="\n")
 ```
-
-Fit separately for experimental and chronic observations. The chronic fit has a
-singular random-effects structure; this is recorded, not suppressed. The analysis
-refits both models and verifies residuals against the saved scores. The figures label
-these residuals adjusted CDI (%); they retain percentage-point units but are not a
-new percentage normalization. The numerical model tables use unadjusted `globalscore`
-where specified in the analysis code.
