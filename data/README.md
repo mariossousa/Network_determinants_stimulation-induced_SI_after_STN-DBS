@@ -1,58 +1,77 @@
-# Frozen analysis data
+# Data dictionary
 
-The publication workflow expects one de-identified CSV:
+## Identifiers and design
 
-`data/re_speech_analysis.csv`
-
-One row represents one participant, stimulated hemisphere, and condition observation after prespecified averaging of repeated `BT03` trials. Do not include names, dates of birth, surgery dates, free text, or local file paths.
-
-## Required columns for the primary analysis
-
-| Column | Meaning |
+| Column | Definition |
 |---|---|
-| `subject_id` | Study-specific pseudonymous participant identifier |
-| `side` | Stimulated hemisphere: `LEFT` or `RIGHT` |
-| `condition` | `BT09`, `BT06`, `BT03`, `OT`, `AT03`, `AT06`, `AT09`, or `CHRONIC` |
-| `globalscore` | Unadjusted Composite Dysarthria Index (CDI), in percent |
-| `gender` | Prespecified demographic category |
-| `age` | Age in years |
-| `language` | Speech-assessment language |
-| `disease_duration` | Disease duration in years |
-| `time_since_surgery` | Time since DBS surgery |
-| `ledd` | Levodopa-equivalent daily dose |
-| `order` | Within-session trial order |
-| `visit` | Hemisphere assessment visit/sequence indicator |
-| `chr_amp` | Chronic stimulation amplitude from the clinical extended dataset, matched by participant and hemisphere |
-| `contralateral_chargeperpulse` | Contralateral charge per pulse |
-| `most_affect_side` | Clinically most affected body side |
+| subject_id | Replacement participant code P001–P025; consistent across both files |
+| side | Stimulated hemisphere, LEFT or RIGHT |
+| condition | ZERO: OFF reference; CHRONIC: chronic stimulation; BIL: bilateral condition; BT09/BT06/BT03: 0.9/0.6/0.3 mA below speech-impairment threshold; OT: threshold; AT03/AT06/AT09: 0.3/0.6/0.9 mA above threshold |
+| testing_sequence | LEFT_FIRST or RIGHT_FIRST; blank when unavailable |
+| visit | Recorded hemisphere-assessment visit/sequence indicator |
+| order | Recorded within-session assessment order |
 
-## Required for the testing-order sensitivity analysis
+## Clinical and stimulation variables
 
-Prefer a directly verified column named `testing_sequence`, with values `LEFT_FIRST` and `RIGHT_FIRST`. If it is absent, the code derives it from the earliest `visit` value within each participant and hemisphere and stops when the order is ambiguous.
+| Column | Definition |
+|---|---|
+| gender | Recorded sex category, F or M |
+| age | Age, years |
+| language | Assessment language, DE (German) or FR (French) |
+| onset_age | Age at disease onset, years |
+| disease_duration | Disease duration, years |
+| days_since_surgery | Time since DBS surgery, days; Table 1 months = days / 30 |
+| ledd | Levodopa-equivalent daily dose |
+| ledd_ago | Dopamine-agonist component of levodopa-equivalent daily dose |
+| mdsupdrsIII | MDS-UPDRS part III score |
+| moca | Montreal Cognitive Assessment score |
+| time_since_last_dose | Recorded elapsed time since last medication dose; original stored units retained and require confirmation before interpretation or conversion |
+| most_affect_side | Clinically most affected body side |
+| chr_amp | Chronic amplitude matched to participant and hemisphere, mA |
+| chr_wid | Chronic pulse width, microseconds |
+| chr_freq | Chronic stimulation frequency, Hz |
+| contralateral_chargeperpulse | Contralateral amplitude × pulse width; mA × microseconds (numerically nC) |
+| subsp | Original subjective speech-rating value; source scale retained |
 
-## Required for CDI normalization sensitivity
+## Acoustic features and CDI
 
-The seven raw speech features must retain these exact column names:
+The master table retains raw acoustic-feature directions. Measurement scales are
+retained from the source extraction; do not infer or convert acoustic units from
+column names alone.
 
-- `ArticulationRate.text.`
-- `HNR.phonationA.`
-- `LTAS_skew_read`
-- `MPT.phonationA.`
-- `stdF0.text.`
-- `Int_std_read`
-- `VOT.ddk.`
+| Column | Feature |
+|---|---|
+| ArticulationRate.text. | Articulation rate during reading |
+| HNR.phonationA. | Harmonics-to-noise ratio during sustained phonation |
+| LTAS_skew_read | Long-term average spectrum skewness during reading |
+| MPT.phonationA. | Maximum phonation time |
+| stdF0.text. | Fundamental-frequency variability during reading |
+| Int_std_read | Intensity variability during reading |
+| VOT.ddk. | Voice onset time during diadochokinesis |
+| globalscore | Unadjusted OFF-normalized Composite Dysarthria Index, percent |
 
-The `ZERO` observations used as hemisphere-specific OFF references must be included for this sensitivity analysis. They are excluded automatically from the experimental models.
+For each participant and hemisphere, the ZERO observation supplies the reference.
+Articulation rate, HNR, MPT, stdF0 and intensity variability are multiplied by −1
+before normalization. Each component is `100 * (feature - OFF) / abs(OFF)`.
+The CDI averages available normalized components. Positive values indicate worsening
+and negative values improvement under this direction convention. The workflow checks
+that this calculation reproduces the stored unadjusted CDI.
 
-## Optional imaging covariates
+## Additional Figure 1 fields
 
-`moca` is required only for the fully adjusted imaging outcome. Individual normalized CDI feature columns are created by the analysis code; they do not need to be supplied.
+| Column | Definition |
+|---|---|
+| subsp_norm | Original saved OFF-normalized subjective speech score, percent; upstream normalization is not reconstructed by the shared workflow |
+| cleaned_globalscore_agegendlangddchargemoca | Saved conditional residual of the adjustment model below |
 
-## Quality-control requirements before freezing
+```r
+globalscore ~ age + gender + language + disease_duration +
+  contralateral_chargeperpulse + moca + (1 | subject_id)
+```
 
-- Verify one unique observation per participant × hemisphere × condition after repeat averaging.
-- Verify `chr_amp` against `ar1_side`/`ar1_amplitude_actual` and `ar2_side`/`ar2_amplitude_actual` in the clinical extended dataset.
-- Resolve missing or conflicting `order` and `visit` values against source records; do not infer them from outcome values.
-- Confirm all numeric units and factor labels.
-- Confirm that the shared file is allowed under the ethics and consent framework.
-
+Fit separately for experimental and chronic observations. The chronic fit has a
+singular random-effects structure; this is recorded, not suppressed. The analysis
+refits both models and verifies residuals against the saved scores. The figures label
+these residuals adjusted CDI (%); they retain percentage-point units but are not a
+new percentage normalization. The numerical model tables use unadjusted `globalscore`
+where specified in the analysis code.

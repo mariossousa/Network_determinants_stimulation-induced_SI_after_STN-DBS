@@ -1,27 +1,19 @@
 Package: RESPEECHanalysis
 Type: Project
-Title: Reproducible Analysis for the RE-SPEECH Study
-Version: 1.0.0
-Authors@R: person("Mario", "Sousa", role = c("aut", "cre"))
-Description: Statistical analysis code accompanying the RE-SPEECH manuscript.
-License: To be selected before public release
+Title: RE-SPEECH Behavioral Analyses
+Version: 0.1.0
+Description: Behavioral analyses accompanying the RE-SPEECH manuscript.
+License: Not yet assigned
 Encoding: UTF-8
 Imports:
     broom.mixed,
     car,
     dplyr,
-    emmeans,
     ggplot2,
     here,
-    knitr,
+    Hmisc,
     lme4,
     lmerTest,
-    performance,
     purrr,
-    readr,
-    rmarkdown,
-    stringr,
     tibble,
-    tidyr,
-    writexl
-
+    tidyr
