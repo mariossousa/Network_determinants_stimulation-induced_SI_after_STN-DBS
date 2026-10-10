@@ -1,0 +1,567 @@
+---
+title: "RE-SPEECH behavioral analyses"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    code_folding: hide
+---
+
+Behavioral analyses accompanying the manuscript. Tables, figures and source data are
+also saved to `results/behavioral/`. Lead-DBS imaging analyses are not run here.
+
+# Setup
+
+Open the RStudio project and click **Knit**. Missing packages must be installed before
+knitting; they are not installed automatically.
+
+```{r setup}
+knitr::opts_chunk$set(echo=TRUE,message=FALSE,warning=TRUE,error=FALSE,
+  fig.width=9,fig.height=5,fig.align="center",results="asis")
+required <- c("broom.mixed","car","dplyr","ggplot2","here","Hmisc",
+              "lme4","lmerTest","purrr","tibble","tidyr","knitr","rmarkdown")
+missing <- required[!vapply(required,requireNamespace,logical(1),quietly=TRUE)]
+if(length(missing)) stop("Install missing packages: ",paste(missing,collapse=", "))
+options(contrasts=c("contr.treatment","contr.poly"))
+```
+
+## Shared functions
+
+Common definitions for scoring, model fitting, labels and input checks.
+
+```{r functions}
+condition_levels <- c("BT09", "BT06", "BT03", "OT", "AT03", "AT06", "AT09")
+side_levels <- c("LEFT", "RIGHT")
+
+cdi_features <- c(
+  "ArticulationRate.text.", "HNR.phonationA.", "LTAS_skew_read",
+  "MPT.phonationA.", "stdF0.text.", "Int_std_read", "VOT.ddk."
+)
+
+features_to_invert <- c(
+  "ArticulationRate.text.", "HNR.phonationA.",
+  "MPT.phonationA.", "stdF0.text.", "Int_std_read"
+)
+
+assert_columns <- function(data, columns, label = deparse(substitute(data))) {
+  missing <- setdiff(columns, names(data))
+  if (length(missing)) {
+    stop(label, " is missing required column(s): ", paste(missing, collapse = ", "))
+  }
+  invisible(data)
+}
+
+standardize_analysis_data <- function(data) {
+  assert_columns(data, c("subject_id", "side", "condition", "globalscore"))
+  data %>%
+    dplyr::mutate(
+      subject_id = factor(as.character(subject_id)),
+      side = factor(toupper(as.character(side)), levels = side_levels),
+      condition = toupper(as.character(condition)),
+      condition = dplyr::recode(
+        condition,
+        "09BT" = "BT09", "06BT" = "BT06", "03BT" = "BT03",
+        "03AT" = "AT03", "06AT" = "AT06", "09AT" = "AT09"
+      ),
+      gender = if ("gender" %in% names(data)) factor(gender) else NULL,
+      language = if ("language" %in% names(data)) factor(language) else NULL,
+      most_affect_side = if ("most_affect_side" %in% names(data))
+        factor(most_affect_side) else NULL
+    )
+}
+
+experimental_data <- function(data) {
+  data %>%
+    dplyr::filter(condition %in% condition_levels) %>%
+    dplyr::mutate(condition = factor(condition, levels = condition_levels)) %>%
+    droplevels()
+}
+
+fit_complete_case_lmer <- function(formula, data, reml = TRUE) {
+  variables <- all.vars(formula)
+  assert_columns(data, variables)
+  model_data <- data %>%
+    dplyr::select(dplyr::all_of(variables)) %>%
+    tidyr::drop_na() %>%
+    droplevels()
+  if (!nrow(model_data)) stop("No complete rows remain for model: ", deparse(formula))
+  model <- lmerTest::lmer(
+    formula,
+    data = model_data,
+    REML = reml,
+    control = lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
+  )
+  attr(model, "analysis_n") <- nrow(model_data)
+  attr(model, "analysis_subjects") <- dplyr::n_distinct(model_data$subject_id)
+  model
+}
+
+model_sample <- function(model) {
+  tibble::tibble(
+    observations = attr(model, "analysis_n"),
+    participants = attr(model, "analysis_subjects"),
+    singular = lme4::isSingular(model, tol = 1e-4)
+  )
+}
+
+mean_ci <- function(data, outcome, groups) {
+  data %>%
+    dplyr::group_by(dplyr::across(dplyr::all_of(groups))) %>%
+    dplyr::summarise(
+      n = sum(!is.na(.data[[outcome]])),
+      mean = mean(.data[[outcome]], na.rm = TRUE),
+      sd = stats::sd(.data[[outcome]], na.rm = TRUE),
+      se = sd / sqrt(n),
+      lower = mean - stats::qt(.975, pmax(n - 1, 1)) * se,
+      upper = mean + stats::qt(.975, pmax(n - 1, 1)) * se,
+      .groups = "drop"
+    )
+}
+
+make_cdi <- function(data, denominator_floor = 0) {
+  assert_columns(data, c("subject_id", "side", "condition", cdi_features))
+  aligned <- data %>%
+    dplyr::mutate(
+      dplyr::across(dplyr::all_of(features_to_invert), ~ -.x)
+    )
+
+  off <- aligned %>%
+    dplyr::filter(condition == "ZERO") %>%
+    dplyr::group_by(subject_id, side) %>%
+    dplyr::summarise(
+      dplyr::across(dplyr::all_of(cdi_features), ~ mean(.x, na.rm = TRUE)),
+      .groups = "drop"
+    ) %>%
+    dplyr::rename_with(~ paste0(.x, "_OFF"), dplyr::all_of(cdi_features))
+
+  result <- aligned %>% dplyr::left_join(off, by = c("subject_id", "side"))
+  for (feature in cdi_features) {
+    off_name <- paste0(feature, "_OFF")
+    norm_name <- paste0(feature, "_norm")
+    floor_value <- if (length(denominator_floor) == 1L) {
+      denominator_floor
+    } else if (!is.null(names(denominator_floor)) && feature %in% names(denominator_floor)) {
+      denominator_floor[[feature]]
+    } else {
+      stop("denominator_floor must be a scalar or a named value for every CDI feature")
+    }
+    denominator <- pmax(abs(result[[off_name]]), floor_value)
+    result[[norm_name]] <- 100 * (result[[feature]] - result[[off_name]]) / denominator
+  }
+
+  norm_columns <- paste0(cdi_features, "_norm")
+  result %>%
+    dplyr::rowwise() %>%
+    dplyr::mutate(
+      globalscore_recomputed = mean(dplyr::c_across(dplyr::all_of(norm_columns)),
+                                    na.rm = TRUE),
+      cdi_features_available = sum(!is.na(dplyr::c_across(dplyr::all_of(norm_columns))))
+    ) %>%
+    dplyr::ungroup()
+}
+
+off_denominator_table <- function(data) {
+  assert_columns(data, c("subject_id", "side", "condition", cdi_features))
+  data %>%
+    dplyr::filter(condition == "ZERO") %>%
+    dplyr::select(subject_id, side, dplyr::all_of(cdi_features)) %>%
+    tidyr::pivot_longer(dplyr::all_of(cdi_features), names_to = "feature",
+                        values_to = "off_value") %>%
+    dplyr::group_by(feature) %>%
+    dplyr::summarise(
+      n = sum(!is.na(off_value)),
+      minimum_absolute = min(abs(off_value), na.rm = TRUE),
+      q1_absolute = stats::quantile(abs(off_value), .25, na.rm = TRUE),
+      median_absolute = stats::median(abs(off_value), na.rm = TRUE),
+      q3_absolute = stats::quantile(abs(off_value), .75, na.rm = TRUE),
+      maximum_absolute = max(abs(off_value), na.rm = TRUE),
+      .groups = "drop"
+    )
+}
+
+
+# Short labels adapted from manuscript legends; details describe the actual code.
+analysis_labels <- list(
+  Figure_1a=c("Figure 1a. Speech outcomes under chronic stimulation", "Adjusted CDI by hemisphere; negative = improvement, positive = worsening"),
+  Figure_1b=c("Figure 1b. Chronic stimulation", "Adjusted CDI and blinded self-assessed speech ratings"),
+  Figure_1c=c("Figure 1c. Dose-dependent modulation of speech", "Adjusted CDI by hemisphere; means and 95% confidence intervals"),
+  Figure_1d=c("Figure 1d. Experimental stimulation", "Adjusted CDI and blinded self-assessed speech ratings"),
+  Figure_S9a=c("Figure S9a. OFF-reference distributions", "Absolute OFF values for seven speech features; dashed lines = 10th percentiles"),
+  Figure_S9b=c("Figure S9b. CDI normalization robustness", "Original versus denominator-floor normalization; adjusted means and 95% CIs"),
+  Figure_S11=c("Figure S11. Hemisphere assessment sequence", "Participant mean unadjusted CDI; lines connect paired hemispheres"),
+  Figure_S12=c("Figure S12. Speech outcomes by language", "Adjusted CDI excluding language from adjustment; means and 95% CIs"),
+  Table_1=c("Table 1. Demographic and clinical characteristics", "Participant summaries and hemisphere-specific chronic stimulation settings"),
+  Table_2=c("Table 2. Stimulation condition and CDI", "Unadjusted CDI; ordered condition effects with a participant random intercept"),
+  Table_S1=c("Table S1. Factors associated with speech outcomes", "Unadjusted CDI; clinical covariates and hemisphere, without condition"),
+  Table_S2=c("Table S2. Predictor collinearity", "Variance inflation factors for the Table S1 fixed-effect predictors"),
+  Table_S3=c("Table S3. Hemisphere and assessment sequence", "Unadjusted CDI; hemisphere-by-sequence interaction, condition and contralateral charge"),
+  Table_S4=c("Table S4. Individual hemisphere testing sequence", "Participant sequence and bilateral eligibility; counts use bilateral participants only"),
+  Table_S5=c("Table S5. Hemisphere and assessment language", "Unadjusted CDI; pooled interaction and separate language models")
+)
+
+label_for_output <- function(name) {
+  keys <- names(analysis_labels)
+  hits <- keys[vapply(keys,function(k) name==k || startsWith(name,paste0(k,"_")),logical(1))]
+  if (!length(hits)) return(NULL)
+  analysis_labels[[hits[which.max(nchar(hits))]]]
+}
+
+label_plot <- function(plot,name,width=9) {
+  lab <- label_for_output(name)
+  if (is.null(lab)) return(plot)
+  previous <- plot$labels$subtitle
+  wrap <- function(text,n) paste(strwrap(text,width=n),collapse="\n")
+  subtitle <- paste(vapply(c(lab[2],previous),wrap,character(1),n=max(30,floor(width*10))),collapse="\n")
+  plot + ggplot2::labs(title=wrap(lab[1],max(25,floor(width*7))),subtitle=subtitle) +
+    ggplot2::theme(plot.title=ggplot2::element_text(size=13,face="bold"),
+                   plot.subtitle=ggplot2::element_text(size=10))
+}
+
+# Read-only checks of the two frozen inputs. Never repair or impute source values.
+audit_data <- function(output_directory) {
+  files <- c("re_speech_coded.csv","figure_1_coded.csv")
+  inputs <- lapply(files,function(f) read.csv(file.path("data",f),check.names=FALSE,na.strings=c("","NA")))
+  names(inputs) <- files
+  report <- c("RE-SPEECH input audit", "Pseudonymized data are not anonymous. Sharing approval remains necessary.")
+  for (f in files) {
+    x <- inputs[[f]]
+    stopifnot(all(!is.na(x$subject_id)),all(grepl("^P[0-9]{3}$",x$subject_id)),
+              !anyDuplicated(x[c("subject_id","side","condition")]),
+              all(x$side %in% c("LEFT","RIGHT")),
+              all(x$condition %in% c(condition_levels,"ZERO","BIL","CHRONIC")))
+    # All text fields are categorical; reject unexpected text or file paths.
+    allowed <- list(subject_id=unique(x$subject_id),side=c("LEFT","RIGHT"),
+      condition=c(condition_levels,"ZERO","BIL","CHRONIC"),gender=c("F","M"),
+      language=c("DE","FR"),most_affect_side=c("left","right","LEFT","RIGHT"),
+      testing_sequence=c("LEFT_FIRST","RIGHT_FIRST"))
+    for (v in names(x)[vapply(x,is.character,logical(1))]) {
+      if (is.null(allowed[[v]]) || any(!is.na(x[[v]]) & !x[[v]] %in% allowed[[v]]))
+        stop("Unexpected text/category in ",f,": ",v,". Review before sharing.")
+    }
+    numeric_columns <- vapply(x,is.numeric,logical(1))
+    stopifnot(!any(vapply(x[numeric_columns],function(z) any(is.infinite(z)),logical(1))))
+    report <- c(report,"",f,sprintf("Rows: %d; participants: %d; duplicate keys: 0",nrow(x),length(unique(x$subject_id))),
+      "Participant codes and categorical text checks: passed",
+      paste("Condition counts:",paste(names(table(x$condition)),table(x$condition),collapse="; ")),
+      "Missing values (not silently imputed):",
+      paste(names(x),vapply(x,function(z) sum(is.na(z)),integer(1)),sep=": "))
+  }
+  master <- inputs[[1]]
+  figure <- inputs[[2]]
+  stopifnot(all(figure$subject_id %in% master$subject_id))
+  key <- function(x) paste(x$subject_id,x$side,x$condition,sep="|")
+  matched <- match(key(figure),key(master))
+  stopifnot(!anyNA(matched))
+  raw_difference <- max(abs(figure$globalscore-master$globalscore[matched]),na.rm=TRUE)
+  recomputed <- make_cdi(master)$globalscore_recomputed
+  finite <- is.finite(master$globalscore) & is.finite(recomputed)
+  delta <- max(abs(master$globalscore[finite]-recomputed[finite]))
+  stopifnot(any(finite),is.finite(delta),delta<1e-6,raw_difference<1e-6,
+    identical(is.finite(master$globalscore),is.finite(recomputed)))
+  report <- c(report,"", "Cross-file participant/hemisphere/condition matching: passed",
+    sprintf("Maximum raw CDI difference between inputs: %.12g",raw_difference),
+    sprintf("Maximum reconstructed versus stored raw CDI difference: %.12g",delta),
+    "All finite/missing CDI patterns match reconstruction.",
+    "Historical Figure 1 covariates remain separate from later clinical merges.",
+    "No direct identifiers, calendar dates or local paths are expected in these schemas.",
+    "Exact clinical values may still permit re-identification; this is not a disclosure-risk certification.")
+  writeLines(report,file.path(output_directory,"data_audit.txt"))
+}
+```
+
+# Data and quality checks
+
+Both inputs use the same participant codes. The master table supplies clinical models
+and supplementary analyses. The Figure 1 table preserves its historical covariates and
+saved scores. Do not concatenate these overlapping datasets. Missing values are not imputed.
+
+```{r inputs}
+# Run from the R project. Outputs are calculated, never substituted with published values.
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(lmerTest)
+library(broom.mixed)
+library(here)
+set.seed(1234)
+out <- here("results","behavioral")
+dir.create(out,recursive=TRUE,showWarnings=FALSE)
+save_table <- function(x,name) {
+  write.csv(x,file.path(out,paste0(name,".csv")),row.names=FALSE)
+  caption <- label_for_output(name)
+  caption <- if(is.null(caption)) gsub("_"," ",name) else paste(caption,collapse=". ")
+  cat("\n\n",as.character(knitr::kable(x,format="html",digits=4,caption=caption)),"\n\n")
+}
+save_plot <- function(p,name,w=9,h=5) {
+  p <- label_plot(p,name,w)
+  print(p)
+  ggsave(file.path(out,paste0(name,".png")),p,width=w,height=h,dpi=300)
+  ggsave(file.path(out,paste0(name,".pdf")),p,width=w,height=h)
+}
+d <- read.csv(here("data","re_speech_coded.csv"),check.names=FALSE) %>%
+  mutate(time_since_surgery=days_since_surgery/365.25) %>% standardize_analysis_data()
+stopifnot(!anyDuplicated(d[c("subject_id","side","condition")]))
+e <- experimental_data(d)
+fit <- function(f,data) fit_complete_case_lmer(f,data,reml=TRUE)
+export_model <- function(m,name) {
+  save_table(tidy(m,effects="fixed",conf.int=TRUE),name)
+  save_table(model_sample(m),paste0(name,"_sample"))
+}
+
+audit_data(out)
+cat("<pre>",paste(readLines(file.path(out,"data_audit.txt")),collapse="\n"),"</pre>")
+```
+
+# Statistical tables
+
+These models use unadjusted OFF-normalized CDI. Sample sizes and singular-fit checks
+accompany each model. Surgery duration uses days / 30 for months in Table 1 and days in Table S1.
+
+## Table 1. Demographic and clinical characteristics
+
+```{r table-0}
+# Table 1: continuous and categorical data; one record per participant.
+# Visit-specific time since last dose is reported separately to avoid arbitrary selection.
+p <- d %>% filter(condition=="ZERO") %>% arrange(subject_id,visit) %>%
+  distinct(subject_id,.keep_all=TRUE) %>% mutate(months_since_surgery=days_since_surgery/30)
+vars <- c("age","onset_age","disease_duration","months_since_surgery","moca","ledd","ledd_ago","mdsupdrsIII")
+t1 <- bind_rows(lapply(vars,function(v) tibble(variable=v,n=sum(!is.na(p[[v]])),
+  mean=mean(p[[v]],na.rm=TRUE),sd=sd(p[[v]],na.rm=TRUE))))
+save_table(t1,"Table_1_continuous")
+save_table(bind_rows(lapply(c("gender","language"),function(v)
+  p %>% count(category=as.character(.data[[v]])) %>% mutate(variable=v,percent=100*n/sum(n)))),"Table_1_categories")
+save_table(d %>% distinct(subject_id,side,chr_amp,chr_wid,chr_freq) %>% group_by(side) %>%
+  summarise(across(c(chr_amp,chr_wid,chr_freq),list(mean=~mean(.x,na.rm=TRUE),sd=~sd(.x,na.rm=TRUE))),.groups="drop"),"Table_1_stimulation")
+```
+
+## Table 2. Stimulation condition and CDI
+
+```{r table-1}
+# Table 2 uses unadjusted CDI: matches the supplied numerical table.
+e$condition_ordered <- ordered(e$condition,levels=condition_levels)
+m2 <- fit(globalscore ~ condition_ordered + (1|subject_id),e)
+export_model(m2,"Table_2")
+expected <- c(-.113,7.584,3.454,.549,1.070,.29,-.29)
+digits <- c(3,3,3,3,3,2,2)
+check <- tibble(result="Table 2",term=names(lme4::fixef(m2)),reported=expected,
+  calculated=unname(lme4::fixef(m2)),matches_rounding=mapply(function(a,b,n) round(a,n)==b,lme4::fixef(m2),expected,digits))
+```
+
+## Tables S1–S2. Clinical predictors and collinearity
+
+```{r table-2}
+# S1/S2: manuscript predictors, experimental observations, surgery duration in days.
+factors <- fit(globalscore ~ side+gender+age+language+disease_duration+days_since_surgery+
+  ledd+visit+moca+time_since_last_dose+contralateral_chargeperpulse+chr_amp+
+  most_affect_side+mdsupdrsIII+(1|subject_id),e)
+export_model(factors,"Table_S1")
+vif <- car::vif(lm(lme4::nobars(formula(factors)),data=model.frame(factors)))
+save_table(data.frame(term=names(vif),VIF=as.numeric(vif)),"Table_S2")
+```
+
+## Tables S3–S4. Hemisphere testing sequence
+
+```{r table-3}
+# S3/S4: bilateral participants only, as specified in Supplementary Table 4.
+bilateral <- e %>% distinct(subject_id,side) %>% count(subject_id) %>% filter(n==2) %>% pull(subject_id)
+order_data <- e %>% filter(subject_id %in% bilateral) %>%
+  mutate(testing_sequence=factor(testing_sequence,levels=c("LEFT_FIRST","RIGHT_FIRST")))
+order_model <- fit(globalscore ~ condition+side*testing_sequence+contralateral_chargeperpulse+(1|subject_id),order_data)
+export_model(order_model,"Table_S3")
+save_table(d %>% filter(condition=="ZERO") %>% distinct(subject_id,testing_sequence) %>%
+  mutate(bilateral=subject_id %in% bilateral),"Table_S4")
+save_table(order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence),"Table_S4_sequence_counts")
+```
+
+## Table S5. Language-dependent hemispheric effects
+
+```{r table-4}
+# S5: pooled interaction and language-specific models.
+language_model <- fit(globalscore ~ condition+side*language+contralateral_chargeperpulse+(1|subject_id),e)
+export_model(language_model,"Table_S5_pooled")
+for(lang in levels(e$language)) export_model(fit(globalscore ~ condition+side+contralateral_chargeperpulse+(1|subject_id),
+  filter(e,language==lang)),paste0("Table_S5_",lang))
+save_table(check,"reproduction_checks")
+```
+
+# Figure 1. Speech outcomes under chronic and experimental stimulation
+
+The outcome is `cleaned_globalscore_agegendlangddchargemoca`: conditional residuals
+adjusted for age, sex, language, disease duration, contralateral charge per pulse and
+MoCA, with a participant random intercept. Experimental and chronic observations are
+fitted separately. Residuals must match saved scores within 1e-6. The chronic fit is
+singular; its warning is retained. Self-ratings use saved `subsp_norm` values.
+Negative adjusted CDI indicates improvement and positive values worsening.
+
+```{r figure-1}
+# Figure 1: original experimental/chronic source tables, adjusted SEPARATELY.
+figure_data <- read.csv(here("data","figure_1_coded.csv"),check.names=FALSE) %>%
+  standardize_analysis_data() %>% mutate(self_rating_pct=subsp_norm)
+score_name <- "cleaned_globalscore_agegendlangddchargemoca"
+assert_columns(figure_data,c(score_name,"subsp_norm"))
+stopifnot(!anyDuplicated(figure_data[c("subject_id","side","condition")]))
+figure_data$cdi_adjusted <- NA_real_
+adjustment_checks <- list()
+for (population in c("experimental","chronic")) {
+  ii <- if(population=="experimental") figure_data$condition %in% condition_levels else figure_data$condition=="CHRONIC"
+  z <- droplevels(figure_data[ii,])
+  m <- lmer(globalscore~age+gender+language+disease_duration+contralateral_chargeperpulse+moca+(1|subject_id),data=z,na.action=na.exclude)
+  calculated <- as.numeric(residuals(m))
+  difference <- max(abs(calculated-z[[score_name]]),na.rm=TRUE)
+  if(!is.finite(difference)||difference>1e-6) stop("Original CDI does not reproduce for ",population)
+  figure_data$cdi_adjusted[ii] <- calculated
+  adjustment_checks[[population]] <- tibble(population=population,n=nobs(m),max_absolute_difference=difference,singular=lme4::isSingular(m))
+  save_table(tidy(m,effects="fixed"),paste0("Figure_1_adjustment_",population))
+}
+save_table(bind_rows(adjustment_checks),"Figure_1_adjustment_validation")
+ch <- figure_data %>% filter(condition=="CHRONIC",is.finite(cdi_adjusted))
+ex <- figure_data %>% filter(condition %in% condition_levels,is.finite(cdi_adjusted)) %>%
+  mutate(condition=factor(condition,levels=condition_levels))
+cols <- c(LEFT="#5DA5DA",RIGHT="#E07B7B")
+theme_set(theme_classic(base_size=12))
+pa <- ggplot(ch,aes(side,cdi_adjusted,fill=side))+geom_violin(alpha=.35,colour=NA)+
+  geom_boxplot(width=.2,outlier.shape=NA)+geom_jitter(width=.07,shape=21,size=2)+
+  geom_hline(yintercept=0,linetype=2,colour="grey60")+scale_fill_manual(values=cols)+
+  labs(x="Chronic stimulation",y="Adjusted CDI (%)")+theme(legend.position="none")
+save_plot(pa,"Figure_1a",6,4)
+summary <- mean_ci(ex,"cdi_adjusted",c("condition","side"))
+pc <- ggplot(summary,aes(condition,mean,group=side,colour=side,fill=side))+
+  geom_ribbon(aes(ymin=lower,ymax=upper),alpha=.25,colour=NA)+geom_line()+geom_point()+
+  geom_hline(yintercept=0,linetype=2,colour="grey60")+facet_wrap(~side)+
+  scale_colour_manual(values=cols)+scale_fill_manual(values=cols)+
+  scale_x_discrete(labels=c("BT09"="-0.9 mA","BT06"="-0.6 mA","BT03"="-0.3 mA","OT"="SI threshold","AT03"="+0.3 mA","AT06"="+0.6 mA","AT09"="+0.9 mA"))+
+  labs(x="Condition",y="Adjusted CDI (%)")+theme(legend.position="none",axis.text.x=element_text(angle=40,hjust=1))
+save_plot(pc,"Figure_1c")
+for(n in c("chronic","experimental")) {
+  z <- if(n=="chronic") ch else ex
+  z <- filter(z,is.finite(self_rating_pct),is.finite(cdi_adjusted))
+  if(nrow(z)<3) {
+    save_table(tibble(panel=n,status="NOT REPRODUCED: insufficient finite self-ratings",n=nrow(z)),paste0("Figure_1_",n,"_missing_input"))
+    next
+  }
+  ct <- cor.test(z$cdi_adjusted,z$self_rating_pct,method="spearman",exact=FALSE)
+  save_table(tibble(n=nrow(z),rho=unname(ct$estimate),p=ct$p.value),paste0("Figure_1_",n,"_correlation"))
+  pp <- ggplot(z,aes(cdi_adjusted,self_rating_pct))+geom_hline(yintercept=0,linetype=2,colour="grey70")+
+    geom_vline(xintercept=0,linetype=2,colour="grey70")+geom_point(colour="#557782",alpha=.7)+
+    geom_smooth(method="lm",se=FALSE,linetype=2,colour="grey30")+
+    labs(x="Adjusted CDI (%)",y="Self-assessed speech change (%)",
+         subtitle=sprintf("Spearman rho = %.3f; p = %.4g",ct$estimate,ct$p.value))
+  save_plot(pp,if(n=="chronic") "Figure_1b" else "Figure_1d",5,4)
+}
+paired <- ch %>% select(subject_id,side,cdi_adjusted) %>% pivot_wider(names_from=side,values_from=cdi_adjusted) %>% drop_na(LEFT,RIGHT)
+w <- wilcox.test(paired$LEFT,paired$RIGHT,paired=TRUE,exact=FALSE)
+save_table(tibble(pairs=nrow(paired),V=unname(w$statistic),p=w$p.value),"Figure_1a_paired_test")
+save_table(as.data.frame(car::leveneTest(cdi_adjusted~side,data=ex,center=median)),"Figure_1c_dispersion")
+save_table(ch %>% group_by(side) %>% summarise(n=n(),improvement=sum(cdi_adjusted<0),worsening=sum(cdi_adjusted>0),.groups="drop"),"Figure_1a_counts")
+save_table(figure_data %>% select(subject_id,side,condition,globalscore,cdi_adjusted,self_rating_pct),"Figure_1_source_data")
+```
+
+# Supplementary analyses
+
+## Figure S9. Robustness of CDI normalization
+
+```{r supplement-0}
+# S9: original and denominator-floor CDI, using the same explicit saved adjustment.
+denom <- off_denominator_table(d)
+save_table(denom,"Figure_S9_OFF_denominators")
+floors <- vapply(cdi_features,function(f) unname(quantile(abs(d[d$condition=="ZERO",f]),.10,na.rm=TRUE)),numeric(1))
+stopifnot(all(is.finite(floors)),all(floors>0))
+floored <- make_cdi(d,denominator_floor=floors) %>% filter(condition %in% condition_levels)
+baseline_model <- lmer(globalscore~age+gender+language+disease_duration+moca+
+  contralateral_chargeperpulse+(1|subject_id),data=floored,na.action=na.exclude)
+floored$cdi_adjusted <- as.numeric(residuals(baseline_model))
+floor_model <- lmer(globalscore_recomputed ~ age+gender+language+disease_duration+moca+
+  contralateral_chargeperpulse+(1|subject_id),data=floored,na.action=na.exclude)
+floored$cdi_floor_adjusted <- as.numeric(residuals(floor_model))
+norm_long <- tibble(condition=floored$condition,side=floored$side,Original=floored$cdi_adjusted,
+                   Floor_p10=floored$cdi_floor_adjusted) %>% filter(condition %in% condition_levels) %>%
+  mutate(condition=factor(condition,levels=condition_levels)) %>% pivot_longer(c(Original,Floor_p10),names_to="method",values_to="score")
+ns <- mean_ci(norm_long,"score",c("condition","side","method"))
+pn <- ggplot(ns,aes(condition,mean,group=method,colour=method,fill=method))+
+  geom_ribbon(aes(ymin=lower,ymax=upper),alpha=.15,colour=NA)+geom_line()+geom_point()+
+  facet_wrap(~side)+labs(y="Adjusted CDI (%)",x="Condition")
+save_plot(pn,"Figure_S9b")
+offlong <- d %>% filter(condition=="ZERO") %>% select(side,all_of(cdi_features)) %>%
+  pivot_longer(all_of(cdi_features),names_to="feature",values_to="value") %>% mutate(value=abs(value))
+po <- ggplot(offlong,aes(side,value,fill=side))+geom_violin(alpha=.3)+geom_jitter(width=.1,size=1)+
+  geom_hline(data=tibble(feature=names(floors),floor=unname(floors)),aes(yintercept=floor),linetype=2)+
+  facet_wrap(~feature,scales="free_y",ncol=3)+scale_fill_manual(values=cols)+labs(x=NULL,y="Absolute OFF value")+theme(legend.position="none")
+save_plot(po,"Figure_S9a",10,7)
+```
+
+## Figure S11. Hemisphere-specific speech impairment by testing sequence
+
+```{r supplement-1}
+# S11: descriptive bilateral participant means.
+os <- order_data %>% group_by(subject_id,testing_sequence,side) %>%
+  summarise(score=mean(globalscore),.groups="drop")
+pp <- ggplot(os,aes(side,score,group=subject_id))+geom_line(colour="grey60",alpha=.5)+
+  geom_point(aes(colour=side))+facet_wrap(~testing_sequence)+scale_colour_manual(values=cols)+
+  stat_summary(aes(group=side),fun.data=mean_cl_normal,geom="errorbar",width=.12)+
+  stat_summary(aes(group=side),fun=mean,geom="point",shape=23,fill="white",size=3)+
+  labs(x="Hemisphere",y="Mean unadjusted CDI (%)")+theme(legend.position="none")
+save_plot(pp,"Figure_S11")
+```
+
+## Figure S12. CDI by language and hemisphere
+
+```{r supplement-2}
+# S12: the caption explicitly includes age but excludes language from adjustment.
+language_data <- experimental_data(d)
+lm_lang <- lmer(globalscore~age+gender+disease_duration+contralateral_chargeperpulse+moca+(1|subject_id),data=language_data,na.action=na.exclude)
+language_data$cdi_language_adjusted <- as.numeric(residuals(lm_lang))
+ls <- mean_ci(language_data,
+              "cdi_language_adjusted",c("condition","side","language"))
+pl <- ggplot(ls,aes(condition,mean,group=side,colour=side,fill=side))+
+  geom_ribbon(aes(ymin=lower,ymax=upper),alpha=.2,colour=NA)+geom_point()+geom_line()+
+  facet_grid(language~side)+scale_colour_manual(values=cols)+scale_fill_manual(values=cols)+
+  labs(x="Condition",y="Adjusted CDI (%)")+theme(legend.position="none")
+save_plot(pl,"Figure_S12",9,7)
+```
+
+## Comparison with reported results
+
+```{r supplement-3}
+# Compare computed values, never hard-code a successful validation status.
+cc <- cor.test(ch$cdi_adjusted,ch$self_rating_pct,method="spearman",exact=FALSE)
+ec <- cor.test(ex$cdi_adjusted,ex$self_rating_pct,method="spearman",exact=FALSE)
+counts <- order_data %>% distinct(subject_id,testing_sequence) %>% count(testing_sequence)
+reconciliation <- tibble(
+  result=c("Table S3 interaction beta","Table S4 left-first","Table S4 right-first",
+    "Table S5 language interaction beta","Figure 1a paired V","Figure 1a paired p",
+    "Figure 1c dispersion F","Figure 1d Spearman rho","Table 1 surgery months mean",
+    "Figure 1b Spearman rho","Figure 1b p"),
+  reported=c(.003145,13,10,-7.448640,145,.84,3.59,.53,34.8,.33,.02),
+  calculated=c(lme4::fixef(order_model)["sideRIGHT:testing_sequenceRIGHT_FIRST"],
+    counts$n[match(c("LEFT_FIRST","RIGHT_FIRST"),counts$testing_sequence)],
+    lme4::fixef(language_model)["sideRIGHT:languageFR"],unname(w$statistic),w$p.value,
+    car::leveneTest(cdi_adjusted~side,data=ex)[1,"F value"],unname(ec$estimate),
+    t1$mean[t1$variable=="months_since_surgery"],unname(cc$estimate),cc$p.value),
+  tolerance=c(1e-6,0,0,1e-5,0,.005,.005,.005,.05,.005,.005)) %>%
+  mutate(status=if_else(abs(calculated-reported)<=tolerance,"MATCH","REVIEW"))
+save_table(reconciliation,"manuscript_reconciliation")
+writeLines(capture.output(sessionInfo()),file.path(out,"sessionInfo.txt"))
+message("Calculated behavioral outputs: ",out,". See manuscript_reconciliation.csv.")
+```
+
+# Reproducibility and scope
+
+Figure 1a shows a violin/boxplot rather than the mean/CI display described in its caption.
+Figure S11 averages experimental conditions; whether “all stimulation conditions” in
+its caption includes chronic stimulation needs confirmation. Figures S9/S11/S12 have
+not been checked against every submitted value. Table 1 lead type, handedness and
+medication timing require source confirmation. Repeat-trial reliability and contact-distance
+analyses require additional inputs. Lead-DBS imaging analyses are excluded.
+
+The data are pseudonymized, not anonymous. The private linkage key is not included.
+
+```{r session}
+versions <- data.frame(package=required,
+  version=vapply(required,function(p) as.character(packageVersion(p)),character(1)))
+save_table(versions,"package_versions")
+inputs <- c("data/re_speech_coded.csv","data/figure_1_coded.csv")
+writeLines(paste(inputs,unname(tools::md5sum(inputs))),file.path(out,"input_checksum.txt"))
+writeLines(capture.output(sessionInfo()),file.path(out,"sessionInfo.txt"))
+cat("<pre>",paste(capture.output(sessionInfo()),collapse="\n"),"</pre>")
+```

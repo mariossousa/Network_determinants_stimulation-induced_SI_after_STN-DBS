@@ -4,6 +4,9 @@
 .Ruserdata
 .DS_Store
 results/
+RE_SPEECH_analysis.html
+RE_SPEECH_analysis_files/
+RE_SPEECH_analysis_cache/
 *.zip
 *.nii
 *.nii.gz

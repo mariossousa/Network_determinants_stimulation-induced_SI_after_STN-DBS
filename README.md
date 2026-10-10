@@ -2,60 +2,40 @@
 
 Behavioral analyses for *Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease*.
 
-## Run the analyses
+## Run
 
 Download the repository and open `RE_SPEECH_Nature_Communications.Rproj` in RStudio.
+Install the following packages once:
 
 ```r
-source("setup.R")    # install missing packages
-source("run_all.R")
-browseURL("results/behavioral/index.html")
+install.packages(c("broom.mixed", "car", "dplyr", "ggplot2", "here", "Hmisc",
+                   "lme4", "lmerTest", "purrr", "tibble", "tidyr", "knitr", "rmarkdown"))
 ```
 
-Tested with R 4.6.1 on macOS. Each run saves the package versions alongside the results.
+Open **RE_SPEECH_analysis.Rmd** and click **Knit**, or run:
 
-## Contents
+```r
+rmarkdown::render("RE_SPEECH_analysis.Rmd")
+```
 
-| File | Analysis |
-|---|---|
-| `analysis/manuscript/01_tables.R` | Clinical characteristics and mixed-effects models: Tables 1–2 and S1–S5 |
-| `analysis/manuscript/02_figure_1.R` | Chronic and experimental speech outcomes: Figure 1 |
-| `analysis/manuscript/03_supplementary_figures.R` | CDI normalization, testing sequence and language: Figures S9, S11 and S12 |
-| `data/` | Pseudonymized inputs and variable definitions |
-| `R/` | Shared functions, plot labels and data checks |
+The HTML report contains the code, tables and plots. Separate outputs are saved to
+`results/behavioral/`. Tested with R 4.6.1 on macOS; each run records package versions.
 
-Results are written to `results/behavioral/` as CSV tables and PNG/PDF figures.
-The results page links each output to its figure or table. Lead-DBS imaging analyses
-are not included.
+## Files
 
-## CDI calculation
+- `RE_SPEECH_analysis.Rmd`: all included behavioral analyses, in manuscript order.
+- `data/re_speech_coded.csv`: clinical, acoustic and unadjusted CDI data.
+- `data/figure_1_coded.csv`: original Figure 1 inputs and saved adjusted CDI.
+- `data/README.md`: variable definitions.
 
-The statistical tables use unadjusted OFF-normalized CDI where specified in the code.
-Figure 1 uses `cleaned_globalscore_agegendlangddchargemoca`, adjusted for age, sex,
-language, disease duration, MoCA and contralateral charge per pulse, with a participant
-random intercept. Experimental and chronic observations are fitted separately.
-The recalculated scores are checked against the saved Figure 1 values.
+The datasets overlap and must not be combined. Figure 1 adjustments are fitted
+separately for chronic and experimental observations. Tables use unadjusted CDI
+where specified. The document checks data integrity and compares calculated results
+with the manuscript. Remaining discrepancies and missing analyses are noted in the report.
+Lead-DBS imaging analyses are not included.
 
-`re_speech_coded.csv` supplies the tables and supplementary analyses.
-`figure_1_coded.csv` preserves the original Figure 1 inputs. The files overlap and
-must not be combined. See [data definitions](data/README.md).
+## Data and reuse
 
-## Notes
-
-Time since surgery is converted to months using days / 30. Missing values are not
-imputed. The chronic adjustment has a singular random-effects fit; its warning is retained.
-
-The supplied code does not reproduce every manuscript panel. Repeat-trial reliability
-and contact-distance analyses need additional source data. Table 1 lead type,
-handedness and medication timing still require source confirmation. Figures S9/S11/S12
-have not been verified against every value in the submitted figures. Figure S11 uses
-experimental conditions; its caption's phrase “all stimulation conditions” needs clarification.
-Figure 1a uses a violin/boxplot display rather than the mean/CI description in the caption.
-
-## Data access and reuse
-
-Participant codes are consistent across the two datasets. The private linkage key,
-original identifiers, dates and imaging paths are not included. These data are
-pseudonymized, not anonymous: exact clinical values remain. Confirm institutional
-and consent requirements before making the repository public. A reuse license has
-not yet been assigned.
+The datasets are pseudonymized, not anonymous. Original identifiers and the private
+linkage key are excluded. Confirm institutional and consent requirements before making
+participant-level data public. A reuse license has not yet been assigned.
