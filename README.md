@@ -1,8 +1,8 @@
 # RE-SPEECH analysis
 
-Reproducible R Markdown analyses for the behavioral results on stimulation-induced
+Reproducible R Markdown analyses for the results on stimulation-induced
 speech impairment after subthalamic nucleus deep brain stimulation (STN-DBS). The
-workflow generates the behavioral tables, figures, model summaries, data checks
+workflow generates the tables, figures, model summaries, data checks
 and selected manuscript-value reconciliations. Imaging and other externally
 generated manuscript items are outside its scope; see the coverage table in
 [`RE_SPEECH_analysis.Rmd`](RE_SPEECH_analysis.Rmd).
@@ -40,11 +40,3 @@ disclosure-risk assessment.
 Variable definitions, transformations, analysis scope and known figure-level
 limitations are documented in [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md) and the
 R Markdown report.
-
-## Publication handoff
-
-Before depositing or submitting this repository, confirm the target journal's
-current code/data-sharing and figure specifications, obtain the required data
-sharing approvals, and add the appropriate citation and license information
-once those are confirmed by the authors and institution. This repository does
-not assert an open license or journal-specific compliance.
