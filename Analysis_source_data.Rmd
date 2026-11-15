@@ -927,3 +927,10 @@ report_table_model(table_s5_pooled, "Table_S5_pooled", condition_test = TRUE)
 report_table_model(table_s5_de, "Table_S5_DE", condition_test = TRUE)
 report_table_model(table_s5_fr, "Table_S5_FR", condition_test = TRUE)
 ```
+
+# Session information
+
+```{r session-information}
+writeLines(capture.output(sessionInfo()), file.path(output, "sessionInfo.txt"))
+sessionInfo()
+```
