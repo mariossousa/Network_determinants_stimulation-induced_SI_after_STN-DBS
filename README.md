@@ -1,30 +1,22 @@
 # Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease
 
-Reproducible R Markdown analyses for the results on stimulation-induced
-speech impairment after subthalamic nucleus deep brain stimulation (STN-DBS). The
-workflow generates the tables, figures and model summaries. Imaging and other externally
-generated manuscript items are outside its scope.
+# Analysis
 
-## Reproduce the analysis
+This repository contains the R notebook for the speech and contact-distance
+analyses reported in the RE-SPEECH manuscript. The notebook uses `Source_Data.xlsx`.
 
-Use R and RStudio (or Rscript) with Pandoc available. Install the packages
-declared in the report's `required` vector, then run from the repository root:
+## Run the analysis
+
+Install the packages listed at the beginning of `Analysis_source_data.Rmd`.
+From the repository folder, run this in the RStudio Console:
 
 ```r
-rmarkdown::render("Analysis_source_data.Rmd")
+rmarkdown::render(
+  "Analysis_source_data.Rmd",
+  params = list(workbook = normalizePath("Source_Data.xlsx", mustWork = TRUE))
+)
 ```
 
-Or open `Analysis_source_data.Rmd` in RStudio and select **Knit**. The knitted HTML
-report is written to the repository root. Tables, figures, model objects,
-diagnostics, input checksum, package versions and session information are written
-to `results/`.
-
-The report exports figures as vector PDF and 600-dpi LZW-compressed TIFF, plus
-300-dpi PNG previews. The HTML uses responsive figure sizing, a floating table of
-contents and initially collapsed code chunks.
-
-## Data and privacy
-
-`Source_data.csv` contains pseudonymized participant-level clinical and speech
-measurements. Pseudonymization does not guarantee anonymity. The linkage key is not 
-part of this repository. 
+The command creates an HTML report and saves figure PDFs, CSV tables and R
+session information in `results/r_analysis`. To run analyses individually,
+open the notebook in RStudio and run Setup and Shared functions first.
