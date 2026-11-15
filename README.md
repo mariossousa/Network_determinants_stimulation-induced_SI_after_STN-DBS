@@ -1,4 +1,4 @@
-# RE-SPEECH analysis
+# Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease
 
 Reproducible R Markdown analyses for the results on stimulation-induced
 speech impairment after subthalamic nucleus deep brain stimulation (STN-DBS). The
