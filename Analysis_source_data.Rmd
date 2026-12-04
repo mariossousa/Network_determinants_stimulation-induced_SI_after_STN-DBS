@@ -1,0 +1,958 @@
+---
+title: "Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease"
+
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    
+params:
+  workbook: "Source_data.zip"
+  results_dir: "results/r_analysis"
+---
+
+This notebook reproduces the R-based statistical analyses and plots supported by the accompanying Source Data files.
+
+Place Analysis_source_data.Rmd and Source_data.zip in the same folder. In RStudio, open the notebook and click Knit to run all included analyses and generate an HTML report. The ZIP is extracted automatically. Figure PDFs, CSV tables and session information are saved in results/r_analysis.
+
+To run analyses individually, run Setup and Shared functions first, followed by the desired figure or table chunk. Run Supplementary Table 1 before Supplementary Table 2.
+
+The notebook reproduces numerical results from the supplied data. Plot styling may differ from the published artwork. 
+
+***Lead-DBS imaging analyses, cross-validation and permutation tests require the original imaging inputs and workflows.***
+
+
+```{r install-packages, eval=FALSE}
+install.packages(c("readxl", "dplyr", "tidyr", "ggplot2", "lmerTest",
+                   "car", "ggbeeswarm", "patchwork"))
+```
+
+# Setup
+```{r setup}
+input <- if (exists("params", inherits = FALSE)) params$workbook else ""
+if (!nzchar(input)) input <- file.choose()
+output <- if (exists("params", inherits = FALSE)) params$results_dir else "results/r_analysis"
+if (!file.exists(input)) stop("Workbook not found: ", input, call. = FALSE)
+data_folder <- NULL
+if (tolower(tools::file_ext(input)) == "zip") {
+  data_folder <- tempfile("respeech_")
+  dir.create(data_folder)
+  entries <- unzip(input, list = TRUE)$Name
+  entries <- entries[endsWith(tolower(entries), ".xlsx") & !startsWith(entries, "__MACOSX/")]
+  if (any(grepl("..", entries, fixed = TRUE)) || any(startsWith(entries, "/"))) stop("Invalid archive paths")
+  unzip(input, files = entries, exdir = data_folder)
+}
+read_data <- function(sheet, ...) {
+  file <- if (is.null(data_folder)) input else file.path(data_folder, paste0(sheet, ".xlsx"))
+  if (!file.exists(file)) stop("Missing data file: ", basename(file))
+  readxl::read_excel(file, sheet = sheet, ...)
+}
+has_model_data <- if (is.null(data_folder)) TRUE else file.exists(file.path(data_folder, "models_Supplementary_tables.xlsx"))
+if (!has_model_data) warning("Missing models_Supplementary_tables.xlsx: supplementary model tables will be skipped.")
+packages <- c("readxl", "ggplot2", "dplyr", "tidyr", "lmerTest",
+              "car", "ggbeeswarm", "patchwork")
+missing <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing)) stop("Install these R packages first: ", paste(missing, collapse = ", "))
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+})
+dir.create(output, recursive = TRUE, showWarnings = FALSE)
+if (!dir.exists(output)) stop("Cannot create output directory: ", output)
+```
+
+## Shared functions
+
+```{r functions}
+side_levels <- c("LEFT", "RIGHT")
+side_colors <- c(LEFT = "#4D9EDC", RIGHT = "#D86464")
+conditions <- c("BT09", "BT06", "BT03", "OT", "AT03", "AT06", "AT09")
+condition_labels <- c("-0.9", "-0.6", "-0.3", "Threshold", "+0.3", "+0.6", "+0.9")
+markers <- c("HNR", "VOT", "MPT", "sd_F0", "sd_Intensity", "Articulation_rate", "LTAS_skew")
+theme_set(theme_bw(base_size = 11))
+set.seed(42)
+
+# Reading all columns as text preserves participant IDs and avoids footnotes influencing types
+
+read_points <- function(sheet, names, numbers, key, expected) {
+  raw <- read_data(sheet, col_types = "text",
+                            .name_repair = "unique_quiet")
+  if (ncol(raw) < length(names)) stop(sheet, ": missing columns")
+  raw <- raw[seq_along(names)]
+  names(raw) <- names
+  raw <- raw[!is.na(raw[[key]]) & grepl("^[0-9]+$", raw[[key]]), , drop = FALSE]
+  raw[numbers] <- lapply(raw[numbers], as.numeric)
+  if (nrow(raw) != expected || any(!is.finite(as.matrix(raw[numbers])))) {
+    stop(sheet, ": unexpected row count or invalid numerical observations")
+  }
+  if ("id" %in% names) raw$id <- sprintf("%03d", as.integer(raw$id))
+  if ("side" %in% names) {
+    raw$side <- factor(toupper(raw$side), levels = side_levels)
+    stopifnot(!anyNA(raw$side))
+  }
+  if ("condition" %in% names && all(raw$condition %in% conditions)) {
+    raw$condition <- factor(raw$condition, levels = conditions)
+  }
+  raw
+}
+
+save_table <- function(x, name) {
+  write.csv(x, file.path(output, paste0(name, ".csv")), row.names = FALSE)
+}
+save_plot <- function(p, name, width = 8, height = 5) {
+  print(p)
+  ggsave(file.path(output, paste0(name, ".pdf")), p, width = width, height = height,
+         device = grDevices::pdf, useDingbats = FALSE)
+}
+spearman <- function(x, y) {
+  
+  test <- cor.test(x, y, method = "spearman", exact = FALSE)
+  tibble(n = length(x), rho = unname(test$estimate), p = test$p.value)
+}
+paired_wilcoxon <- function(data, value) {
+  pairs <- data %>% select(id, side, all_of(value)) %>%
+    pivot_wider(names_from = side, values_from = all_of(value)) %>%
+    drop_na(LEFT, RIGHT)
+  test <- wilcox.test(pairs$LEFT, pairs$RIGHT, paired = TRUE, exact = FALSE)
+  tibble(n_pairs = nrow(pairs), V = unname(test$statistic), p = test$p.value)
+}
+brown_forsythe <- function(x, group) {
+  deviations <- abs(x - ave(x, group, FUN = median))
+  result <- anova(lm(deviations ~ group))
+  tibble(n = length(x), df1 = result[["Df"]][1], df2 = result[["Df"]][2],
+         F = result[["F value"]][1], p = result[["Pr(>F)"]][1])
+}
+mean_ci <- function(data, value, groups) {
+  data %>% group_by(across(all_of(groups))) %>%
+    summarise(n = n(), mean = mean(.data[[value]]), sd = sd(.data[[value]]),
+              .groups = "drop") %>%
+    mutate(se = sd / sqrt(n), margin = qt(0.975, n - 1) * se,
+           lower = mean - margin, upper = mean + margin)
+}
+read_cdi <- function(panel, n, self_rating = FALSE) {
+  cols <- c("id", "side", "condition", "cdi")
+  if (self_rating) cols <- c(cols, "rating")
+  read_points(paste("Figure", panel), cols, intersect(c("cdi", "rating"), cols), "id", n)
+}
+
+table_data <- if (has_model_data) read_data(
+  "models_Supplementary_tables",
+  col_types = c("text", rep("guess", 17))
+) %>%
+  mutate(
+    subject_id = factor(sprintf("%03d", as.integer(subject_id))),
+    condition = factor(condition, levels = conditions),
+    side = factor(side, levels = c("LEFT", "RIGHT")),
+    gender = factor(gender, levels = c("F", "M")),
+    language = factor(language, levels = c("DE", "FR")),
+    most_affect_side = factor(most_affect_side),
+    testing_sequence = factor(
+      testing_sequence, levels = c("LEFT_FIRST", "RIGHT_FIRST")
+    )
+  )
+
+fit_table_model <- function(formula, data) {
+  model_data <- data %>%
+    select(all_of(all.vars(formula))) %>%
+    tidyr::drop_na() %>%
+    droplevels()
+
+  lmerTest::lmer(
+    formula, data = model_data, REML = TRUE,
+    control = lme4::lmerControl(
+      optimizer = "bobyqa", optCtrl = list(maxfun = 2e5)
+    )
+  )
+}
+
+report_table_model <- function(model, name, condition_test = FALSE) {
+  coefficients <- coef(summary(model))
+  print(coefficients)
+  save_table(
+    data.frame(term = rownames(coefficients), coefficients,
+               row.names = NULL, check.names = FALSE),
+    name
+  )
+
+  model_data <- model.frame(model)
+  fixed <- var(predict(model, re.form = NA))
+  random <- as.numeric(lme4::VarCorr(model)$subject_id[1, 1])
+  residual <- sigma(model)^2
+  total <- fixed + random + residual
+
+  fit_statistics <- tibble(
+    observations = nobs(model),
+    participants = n_distinct(model_data$subject_id),
+    marginal_R2 = fixed / total,
+    conditional_R2 = (fixed + random) / total,
+    ICC = random / (random + residual)
+  )
+  print(fit_statistics)
+  save_table(fit_statistics, paste0(name, "_fit"))
+
+  # Compare the models by maximum likelihood on the same complete cases
+  full_ml <- lme4::lmer(
+    formula(model), data = model_data, REML = FALSE,
+    control = lme4::lmerControl(
+      optimizer = "bobyqa", optCtrl = list(maxfun = 2e5)
+    )
+  )
+
+  null_ml <- lme4::lmer(
+    cdi_unadjusted ~ 1 + (1 | subject_id),
+    data = model_data, REML = FALSE
+  )
+
+  comparison <- as.data.frame(anova(null_ml, full_ml))
+  comparison$model <- rownames(comparison)
+  save_table(comparison, paste0(name, "_likelihood_ratio"))
+
+  if (condition_test) {
+    wald <- car::Anova(model, type = 2, test.statistic = "Chisq")
+    condition_result <- as.data.frame(wald["condition", , drop = FALSE])
+    print(condition_result)
+    save_table(condition_result, paste0(name, "_condition_Wald"))
+  }
+}
+
+```
+
+# Figure 1. Speech outcomes
+
+## Figure 1a. Chronic stimulation
+
+```{r figure-1a, fig.width=9, fig.height=4.5, out.width="100%"}
+chronic <- read_cdi("1a", 48)
+chronic_wide <- chronic %>%
+  select(id, side, cdi) %>%
+  pivot_wider(names_from = side, values_from = cdi) %>%
+  drop_na(LEFT, RIGHT)
+chronic_paired_test <- wilcox.test(chronic_wide$LEFT, chronic_wide$RIGHT,
+                                  paired = TRUE, exact = FALSE)
+chronic_test <- tibble(n_pairs = nrow(chronic_wide),
+                       V = unname(chronic_paired_test$statistic),
+                       p = chronic_paired_test$p.value)
+chronic_test
+save_table(chronic_test, "Figure_1a_paired_Wilcoxon")
+save_table(chronic %>% group_by(side) %>%
+             summarise(n = n(), improved = sum(cdi < 0), unchanged = sum(cdi == 0),
+                       worsened = sum(cdi > 0), .groups = "drop"), "Figure_1a_counts")
+
+# Use separate positions for the box, observations and right half-violin.
+chronic$center <- ifelse(chronic$side == "LEFT", 0.5, 1.58)
+chronic_boxes <- chronic %>% group_by(side, center) %>%
+  summarise(
+    q1 = unname(quantile(cdi, 0.25)),
+    middle = median(cdi),
+    q3 = unname(quantile(cdi, 0.75)),
+    low = min(cdi[cdi >= q1 - 1.5 * (q3 - q1)]),
+    high = max(cdi[cdi <= q3 + 1.5 * (q3 - q1)]),
+    .groups = "drop"
+  ) %>%
+  mutate(box_left = center - .29, box_right = center - .08)
+
+chronic_density <- chronic %>% group_by(side) %>%
+  group_modify(~{
+    curve <- density(.x$cdi, from = min(.x$cdi), to = max(.x$cdi))
+    edge <- .x$center[[1]] + .084
+    tibble(x = c(edge, edge + .21 * curve$y / max(curve$y), edge),
+           y = c(min(curve$x), curve$x, max(curve$x)))
+  }) %>% ungroup()
+
+comparison_label <- if (chronic_test$p >= 0.05) "NS" else
+  sprintf("p = %.3g", chronic_test$p)
+chronic_colors <- c(LEFT = "#5DA5DA", RIGHT = "#E07B7B")
+figure_1a <- ggplot() +
+  geom_polygon(data = chronic_density, aes(x, y, fill = side), alpha = .4) +
+  geom_rect(data = chronic_boxes, aes(xmin = box_left, xmax = box_right,
+            ymin = q1, ymax = q3, fill = side), colour = "grey22", linewidth = .55) +
+  geom_segment(data = chronic_boxes, aes(x = box_left, xend = box_right,
+               y = middle, yend = middle), linewidth = .9, colour = "grey22") +
+  geom_segment(data = chronic_boxes, aes(x = box_right, xend = box_right,
+               y = low, yend = high), linewidth = .55, colour = "grey22") +
+  geom_segment(data = chronic_boxes, aes(x = box_right - .05, xend = box_right,
+               y = low, yend = low), linewidth = .55, colour = "grey22") +
+  geom_segment(data = chronic_boxes, aes(x = box_right - .05, xend = box_right,
+               y = high, yend = high), linewidth = .55, colour = "grey22") +
+  geom_segment(data = chronic_boxes, aes(x = center - .5, xend = center + .5),
+               y = 0, yend = 0, linetype = "dashed", colour = "grey60") +
+  geom_point(data = chronic, aes(center + .025, cdi, fill = side), shape = 21,
+             stroke = .45, size = 2.5, colour = "grey20",
+             position = position_jitter(width = .035, height = 0, seed = 42)) +
+  geom_segment(data = chronic_boxes, aes(x = center - .5, xend = center + .5),
+               y = -28, yend = -28, linewidth = .35) +
+  annotate("segment", x = 0, xend = 0, y = -28, yend = 20, linewidth = .35) +
+  annotate("text", x = chronic_boxes$center, y = 29, label = side_levels, size = 4.7) +
+  scale_fill_manual(values = chronic_colors, guide = "none") +
+  scale_x_continuous(breaks = chronic_boxes$center, labels = rep("Chronic", 2),
+                     limits = c(0, 2.08), expand = expansion(mult = 0),
+                     oob = scales::oob_keep) +
+  scale_y_continuous(breaks = seq(-20, 20, 10), limits = c(-28, 31),
+                     expand = expansion(mult = 0)) +
+  coord_cartesian(clip = "off") +
+  labs(x = NULL, y = "Composite Dysarthria Index (%)", tag = "a") +
+  theme_classic(base_size = 13) +
+  theme(axis.line = element_blank(), axis.ticks.x = element_blank(),
+        axis.title.y = element_text(margin = margin(r = 62)),
+        plot.tag = element_text(face = "bold"), plot.margin = margin(8, 8, 4, 12))
+save_plot(figure_1a, "Figure_1a", 9, 4.5)
+```
+
+## Figure 1b. Chronic speech ratings
+
+```{r figure-1b, fig.width=4.2, fig.height=4.4, out.width="65%"}
+chronic_ratings <- read_cdi("1b", 48, self_rating = TRUE)
+chronic_correlation <- spearman(chronic_ratings$cdi, chronic_ratings$rating)
+chronic_correlation
+save_table(chronic_correlation, "Figure_1b_Spearman")
+
+
+figure_1b <- ggplot(chronic_ratings, aes(cdi, rating)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey60", linewidth = .35) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey60", linewidth = .35) +
+  geom_abline(intercept = 24, slope = 14.46, linetype = "longdash",
+              colour = "grey28", linewidth = .65) +
+  geom_point(shape = 21, fill = "#688493", colour = "grey15", size = 2.2, stroke = .35) +
+  annotate("text", x = -37, y = 415, hjust = 0, size = 4,
+           label = sprintf("rho = %.2f", chronic_correlation$rho)) +
+  annotate("text", x = -37, y = 367, hjust = 0, size = 4,
+           label = sprintf("p = %.2f", chronic_correlation$p)) +
+  scale_x_continuous(breaks = seq(-40, 40, 20), expand = expansion(mult = 0)) +
+  scale_y_continuous(breaks = seq(-200, 400, 200), expand = expansion(mult = 0)) +
+  coord_cartesian(xlim = c(-40, 40), ylim = c(-200, 450)) +
+  labs(x = "Composite Dysarthria Index (%)", y = "Self-assessed speech score (%)", tag = "b") +
+  theme_classic(base_size = 12) +
+  theme(plot.tag = element_text(face = "bold"))
+save_plot(figure_1b, "Figure_1b", 4.2, 4.4)
+```
+
+## Figure 1c. Experimental stimulation
+
+```{r figure-1c}
+experimental <- read_cdi("1c", 331)
+dose <- mean_ci(experimental, "cdi", c("condition", "side"))
+save_table(dose, "Figure_1c_means_and_95_CI")
+save_table(brown_forsythe(experimental$cdi, experimental$side), "Figure_1c_Brown_Forsythe")
+dose$position <- as.integer(dose$condition)
+dose_lines <- c(LEFT = "#2B79B0", RIGHT = "#BA4E50")
+dose_fills <- c(LEFT = "#5DA5DA", RIGHT = "#E07B7B")
+left_panel <- data.frame(side = factor("LEFT", levels = side_levels))
+
+figure_1c <- ggplot(dose, aes(position, mean, group = side)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper, fill = side), alpha = .33) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey63", linewidth = .4) +
+  geom_line(aes(colour = side), linewidth = .85) +
+  geom_point(aes(colour = side, fill = side), shape = 21, size = 2.7, stroke = .3) +
+  facet_wrap(~side, nrow = 1) +
+  scale_colour_manual(values = dose_lines, guide = "none") +
+  scale_fill_manual(values = dose_fills, guide = "none") +
+  scale_x_continuous(
+    breaks = seq_along(conditions),
+    labels = c("-0.9 mA", "-0.6 mA", "-0.3 mA", "SI threshold",
+               "+0.3 mA", "+0.6 mA", "+0.9 mA"),
+    expand = expansion(mult = 0)
+  ) +
+  scale_y_continuous(breaks = seq(-5, 15, 5), expand = expansion(mult = 0)) +
+  coord_cartesian(xlim = c(.86, 7.14), ylim = c(-6, 16), clip = "off") +
+  labs(x = "Condition", y = "Composite Dysarthria Index (%)", tag = "c") +
+  theme_classic(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, colour = "black"),
+        axis.text.y = element_text(colour = "black"),
+        axis.title.y = element_text(margin = margin(r = 58)),
+        strip.background = element_blank(),
+        strip.text = element_text(size = 14, margin = margin(b = 7)),
+        panel.spacing.x = grid::unit(7, "mm"),
+        plot.tag = element_text(face = "bold"), plot.margin = margin(8, 8, 6, 12))
+save_plot(figure_1c, "Figure_1c", 9, 4.4)
+```
+
+## Figure 1d. Experimental speech ratings
+
+```{r figure-1d}
+experimental_ratings <- read_cdi("1d", 331, self_rating = TRUE)
+experimental_correlation <- spearman(
+  experimental_ratings$cdi,
+  experimental_ratings$rating
+)
+save_table(experimental_correlation, "Figure_1d_Spearman")
+
+figure_1d <- ggplot(experimental_ratings, aes(cdi, rating)) +
+  geom_hline(yintercept = 0, linetype = "dashed",
+             colour = "grey60", linewidth = .35) +
+  geom_vline(xintercept = 0, linetype = "dashed",
+             colour = "grey60", linewidth = .35) +
+  geom_abline(intercept = 25.4, slope = 14.47,
+            linetype = "longdash", colour = "grey28", linewidth = .65) +
+  geom_point(shape = 21, fill = "#688493", colour = "grey15",
+             size = 2.2, stroke = .35) +
+  annotate("text", x = -37, y = 798, hjust = 0, size = 4,
+           label = sprintf("rho = %.2f", experimental_correlation$rho)) +
+  annotate("text", x = -37, y = 718, hjust = 0, size = 4,
+           label = "p < 0.001") +
+  scale_x_continuous(breaks = seq(-40, 40, 20), expand = expansion(mult = 0)) +
+  scale_y_continuous(breaks = seq(-200, 800, 200), expand = expansion(mult = 0)) +
+  coord_cartesian(xlim = c(-40, 40), ylim = c(-200, 850)) +
+  labs(x = "Composite Dysarthria Index (%)",
+       y = "Self-assessed speech score (%)", tag = "d") +
+  theme_classic(base_size = 12) +
+  theme(plot.tag = element_text(face = "bold"))
+
+save_plot(figure_1d, "Figure_1d", 4.2, 4.4)
+```
+
+# Figure S2. Speech-marker repeatability
+
+```{r figure-s2}
+repeats <- read_points(
+  "Figure S2",
+  c("id", "marker", "side", "first", "second", "difference"),
+  c("first", "second", "difference"), "id", 336
+)
+
+marker_labels <- c(
+  HNR = "HNR", VOT = "VOT", MPT = "MPT",
+  sd_F0 = "stdF0", sd_Intensity = "stdInt",
+  Articulation_rate = "Art. rate", LTAS_skew = "LTAS sk"
+)
+s2_colours <- c(LEFT = "#5DA5DA", RIGHT = "#E07B7B")
+
+s2_correlations <- repeats %>%
+  group_by(marker, side) %>%
+  group_modify(~ spearman(.x$first, .x$second)) %>%
+  ungroup()
+
+s2_variability <- repeats %>%
+  group_by(marker) %>%
+  group_modify(~ brown_forsythe(.x$difference, .x$side)) %>%
+  ungroup()
+
+save_table(s2_correlations, "Figure_S2_Spearman")
+save_table(s2_variability, "Figure_S2_Brown_Forsythe")
+
+format_p <- function(p) {
+  if (p < 0.0001) "p < 0.0001" else paste("p =", signif(p, 3))
+}
+
+scatter_panel <- function(data, marker_name, hemisphere) {
+  points <- filter(data, marker == marker_name, side == hemisphere)
+  result <- filter(s2_correlations, marker == marker_name, side == hemisphere)
+
+  ggplot(points, aes(first, second)) +
+    geom_abline(slope = 1, intercept = 0, linetype = "longdash",
+                colour = "#314B50", linewidth = .9) +
+    geom_point(colour = s2_colours[[hemisphere]], size = 1.6, alpha = .85) +
+    annotate("text", x = Inf, y = -Inf, hjust = 1.08, vjust = -.25,
+             label = paste0("rho = ", round(result$rho, 3), "\n", format_p(result$p)),
+             size = 2.7, fontface = "bold") +
+    labs(x = "BT03 1", y = "BT03 2") +
+    theme_bw(base_size = 8) +
+    theme(panel.grid.minor = element_blank(),
+          axis.title = element_text(face = "bold"))
+}
+
+difference_panel <- function(data, marker_name) {
+  differences <- filter(data, marker == marker_name) %>%
+    mutate(position = as.integer(side))
+  result <- filter(s2_variability, marker == marker_name)
+
+  half_violins <- differences %>%
+    group_by(side, position) %>%
+    group_modify(~ {
+      d <- density(.x$difference, from = min(.x$difference),
+                   to = max(.x$difference))
+      edge <- .y$position + .13
+      tibble(
+        x = c(edge, edge + .26 * d$y / max(d$y), edge),
+        y = c(min(d$x), d$x, max(d$x))
+      )
+    }) %>%
+    ungroup()
+
+  top <- max(differences$difference)
+  bracket_y <- top * 1.12
+
+  ggplot(differences, aes(y = difference, fill = side)) +
+    geom_polygon(data = half_violins,
+                 aes(x, y, fill = side, group = side),
+                 inherit.aes = FALSE, colour = "grey20", alpha = .45) +
+    geom_boxplot(aes(x = position - .17, group = side), width = .23,
+                 outlier.shape = NA, alpha = .85) +
+    geom_point(aes(x = position + .03), shape = 21, size = 1.2,
+               colour = "grey25",
+               position = position_jitter(width = .05, height = 0, seed = 42)) +
+    annotate("segment", x = 1, xend = 2, y = bracket_y, yend = bracket_y) +
+    annotate("segment", x = c(1, 2), xend = c(1, 2),
+             y = bracket_y, yend = bracket_y - .05 * top) +
+    annotate("text", x = 1.5, y = top * 1.21, size = 2.6,
+             label = paste0("F = ", round(result$F, 2), ", ", format_p(result$p))) +
+    scale_fill_manual(values = s2_colours, guide = "none") +
+    scale_x_continuous(breaks = 1:2, labels = c("LEFT", "RIGHT")) +
+    scale_y_continuous(expand = expansion(mult = c(.03, .12))) +
+    labs(x = NULL, y = "Absolute difference") +
+    theme_classic(base_size = 8)
+}
+
+draw_s2 <- function() {
+  grid::grid.newpage()
+  grid::pushViewport(grid::viewport(layout = grid::grid.layout(
+    nrow = 8, ncol = 4,
+    heights = grid::unit(c(.42, rep(1, 7)), "null"),
+    widths = grid::unit(c(.38, 1, 1, 1), "null")
+  )))
+
+  for (col in 2:4) {
+    grid::grid.text(
+      c("Left", "Right", "L vs R")[col - 1],
+      vp = grid::viewport(layout.pos.row = 1, layout.pos.col = col),
+      gp = grid::gpar(fontface = "bold", fontsize = 15)
+    )
+  }
+
+  for (i in seq_along(marker_labels)) {
+    marker_name <- names(marker_labels)[i]
+    grid::grid.text(
+      marker_labels[[i]], rot = 90,
+      vp = grid::viewport(layout.pos.row = i + 1, layout.pos.col = 1),
+      gp = grid::gpar(fontface = "bold", fontsize = 12)
+    )
+    print(scatter_panel(repeats, marker_name, "LEFT"),
+          vp = grid::viewport(layout.pos.row = i + 1, layout.pos.col = 2))
+    print(scatter_panel(repeats, marker_name, "RIGHT"),
+          vp = grid::viewport(layout.pos.row = i + 1, layout.pos.col = 3))
+    print(difference_panel(repeats, marker_name),
+          vp = grid::viewport(layout.pos.row = i + 1, layout.pos.col = 4))
+  }
+
+  grid::popViewport()
+}
+
+draw_s2()
+
+local({
+  grDevices::pdf(file.path(output, "Figure_S2.pdf"), width = 8, height = 11.5)
+  on.exit(grDevices::dev.off())
+  draw_s2()
+})
+```
+
+# Figure S4g–i. Active-contact distances
+
+Calculate distances from each active contact to its hemisphere’s motor STN centroid. Pair bilateral observations by participant ID.
+
+```{r figure-s4}
+
+contacts <- read_points("Figure S4a-f", c("id", "side", "x", "y", "z"),
+                        c("x", "y", "z"), "id", 48)
+distances <- read_points("Figure S4g-i", c("id", "side", "distance"),
+                         "distance", "id", 48)
+centers <- tibble(side = factor(side_levels, levels = side_levels),
+                  x = c(-12.6, 12.6), y = -15, z = -7.1)
+checked <- contacts %>%
+  left_join(rename(centers, center_x = x, center_y = y, center_z = z), by = "side") %>%
+  mutate(recomputed = sqrt((x - center_x)^2 + (y - center_y)^2 + (z - center_z)^2)) %>%
+  inner_join(distances, by = c("id", "side"))
+stopifnot(nrow(checked) == 48L, max(abs(checked$recomputed - checked$distance)) < 1e-7)
+save_table(checked, "Figure_S4_distance_check")
+save_table(paired_wilcoxon(checked, "recomputed"), "Figure_S4_paired_Wilcoxon")
+save_table(brown_forsythe(checked$recomputed, checked$side), "Figure_S4_Brown_Forsythe")
+
+# S4g and S4h: separate histograms for the two hemispheres.
+s4_colours <- c(LEFT = "#4D9EDC", RIGHT = "#E66A6A")
+left_breaks <- 1.02 + (0:10) * .683
+right_breaks <- 1.30 + (0:10) * .515
+
+plot_contact_histogram <- function(hemisphere, breaks) {
+  ggplot(filter(distances, side == hemisphere), aes(distance)) +
+    geom_histogram(breaks = breaks, fill = s4_colours[[hemisphere]],
+                   colour = "grey25", alpha = .7, linewidth = .25) +
+    scale_x_continuous(breaks = seq(0, 8, 2)) +
+    scale_y_continuous(breaks = 0:6, expand = expansion(mult = 0)) +
+    coord_cartesian(xlim = c(0, 8), ylim = c(0, 6)) +
+    labs(x = "Euclidean distance to\nmotor STN (mm)", y = "Count") +
+    theme_classic(base_size = 8)
+}
+
+s4g <- plot_contact_histogram("LEFT", left_breaks)
+s4h <- plot_contact_histogram("RIGHT", right_breaks)
+
+# S4i: box plots, individual contacts and right-facing half-violins.
+s4_distances <- distances %>%
+  mutate(position = if_else(side == "LEFT", 1, 2))
+
+s4_violins <- s4_distances %>%
+  group_by(side, position) %>%
+  group_modify(~ {
+    fit <- density(.x$distance, from = min(.x$distance), to = max(.x$distance))
+    edge <- .y$position + .13
+    width <- .28 * fit$y / max(fit$y)
+
+    tibble(
+      x = c(rep(edge, length(fit$x)), rev(edge + width)),
+      distance = c(fit$x, rev(fit$x))
+    )
+  }) %>%
+  ungroup()
+
+bf <- brown_forsythe(checked$recomputed, checked$side)
+paired <- paired_wilcoxon(checked, "recomputed")
+test_label <- sprintf(
+  "F(%d, %d) = %.2f, p = %.3f\nV = %.0f, p = %.3f",
+  bf$df1, bf$df2, bf$F, bf$p, paired$V, paired$p
+)
+
+s4i <- ggplot(s4_distances, aes(y = distance, fill = side)) +
+  geom_polygon(data = s4_violins, aes(x = x, y = distance, group = side),
+               colour = "black", linewidth = .25, alpha = .5) +
+  geom_boxplot(aes(x = position - .17, group = side),
+               width = .18, outlier.shape = NA, alpha = .85) +
+  geom_point(aes(x = position), shape = 21, size = 1.35,
+             colour = "black", stroke = .25, alpha = .7,
+             position = position_jitter(width = .045, height = 0, seed = 42)) +
+  annotate("segment", x = 1, xend = 2, y = 8, yend = 8, linewidth = .3) +
+  annotate("segment", x = c(1, 2), xend = c(1, 2),
+           y = 8, yend = 7.75, linewidth = .3) +
+  annotate("text", x = 1.5, y = 8.65, label = test_label, size = 2.2) +
+  scale_fill_manual(values = s4_colours, guide = "none") +
+  scale_x_continuous(breaks = c(1, 2), labels = c("Left", "Right")) +
+  scale_y_continuous(breaks = c(2.5, 5, 7.5)) +
+  coord_cartesian(ylim = c(.8, 9.25)) +
+  labs(x = "Hemisphere", y = "Euclidean distance to\nmotor STN (mm)") +
+  theme_classic(base_size = 8)
+
+save_plot(s4g, "Figure_S4g", 158.83 / 72, 133.16 / 72)
+save_plot(s4h, "Figure_S4h", 158.83 / 72, 133.16 / 72)
+save_plot(s4i, "Figure_S4i", 158.83 / 72, 133.16 / 72)
+```
+
+# Figure S9. CDI normalization sensitivity
+
+## Figure S9a. pooled OFF-reference floors and saved adjusted CDI sensitivity scores
+```{r figure-s9a}
+
+off <- read_points("Figure S9a", c("id", "side", "feature", "value"), "value", "id", 336) %>%
+  mutate(absolute_value = abs(value))
+floors <- off %>% group_by(feature) %>%
+  summarise(n = n(), floor = unname(quantile(absolute_value, .1, type = 7)), .groups = "drop")
+off_sheet <- read_data("Figure S9a", col_names = FALSE,
+                                col_types = "text", .name_repair = "unique_quiet")
+floor_header <- which(off_sheet[[2]] == "10thPerc_floor")
+stopifnot(length(floor_header) == 1L)
+saved_floors <- tibble(feature = off_sheet[[1]][floor_header + seq_len(nrow(floors))],
+                       saved_floor = as.numeric(off_sheet[[2]][floor_header + seq_len(nrow(floors))]))
+floors <- inner_join(floors, saved_floors, by = "feature")
+stopifnot(nrow(floors) == 7L, max(abs(floors$floor - floors$saved_floor)) < 5e-5)
+save_table(floors, "Figure_S9a_reference_floors")
+
+feature_info <- tibble::tribble(
+  ~feature,                  ~title,                    ~unit,
+  "ArticulationRate.text.",  "Articulation rate (text)", "syll/s",
+  "HNR.phonationA.",         "HNR (phonation)",          "dB",
+  "Int_std_read",            "Intensity SD (text)",     "dB",
+  "LTAS_skew_read",          "LTAS skewness (text)",     "",
+  "MPT.phonationA.",         "MPT (phonation)",          "seconds",
+  "stdF0.text.",             "F0 SD (text)",             "semitones",
+  "VOT.ddk.",                "VOT (ddk)",                "milliseconds"
+)
+
+off_colours <- c(LEFT = "#2C7FB8", RIGHT = "#C44E52")
+
+make_off_panel <- function(feature_name, title, unit) {
+  panel_data <- filter(off, feature == feature_name)
+  p10 <- floors$floor[match(feature_name, floors$feature)]
+
+  ggplot(panel_data, aes(side, absolute_value, fill = side, colour = side)) +
+    geom_violin(width = .85, trim = FALSE, alpha = .20, colour = NA) +
+    geom_boxplot(width = .22, outlier.shape = NA, alpha = .40,
+                 colour = "grey25") +
+    ggbeeswarm::geom_quasirandom(width = .18, size = 1.4, alpha = .70) +
+    geom_hline(yintercept = p10, linetype = "dashed",
+               colour = "#B2182B", linewidth = .55) +
+    annotate("text", x = Inf, y = p10, label = "P10",
+             hjust = 1.06, vjust = 1.35, colour = "#B2182B",
+             fontface = "bold", size = 3) +
+    scale_fill_manual(values = off_colours, guide = "none") +
+    scale_colour_manual(values = off_colours, guide = "none") +
+    labs(x = NULL, y = unit, title = title) +
+    theme_classic(base_size = 10) +
+    theme(axis.text.x = element_text(angle = 25, hjust = 1),
+          plot.title = element_text(size = 10, hjust = .5))
+}
+
+s9a_panels <- lapply(seq_len(nrow(feature_info)), function(i) {
+  make_off_panel(feature_info$feature[i], feature_info$title[i],
+                 feature_info$unit[i])
+})
+
+figure_s9a <- patchwork::wrap_plots(s9a_panels, ncol = 3)
+save_plot(figure_s9a, "Figure_S9a", 12, 7)
+```
+
+## Figure S9b. CDI trajectories
+
+```{r figure-s9b}
+sensitivity <- read_points("Figure S9b", c("id", "side", "condition", "Original", "10th-percentile floor"),
+                           c("Original", "10th-percentile floor"), "id", 331) %>%
+  pivot_longer(c("Original", "10th-percentile floor"), names_to = "normalization", values_to = "cdi")
+sensitivity_summary <- mean_ci(sensitivity, "cdi", c("normalization", "condition", "side"))
+save_table(sensitivity_summary, "Figure_S9b_means_and_95_CI")
+s9b_data <- sensitivity_summary %>%
+  mutate(
+    normalization = factor(
+      normalization,
+      levels = c("10th-percentile floor", "Original"),
+      labels = c("10th-percentile denominator floor", "Original normalization")
+    ),
+    side = factor(side, levels = c("LEFT", "RIGHT"))
+  )
+
+s9b_colours <- c(LEFT = "#2C7FB8", RIGHT = "#C44E52")
+
+figure_s9b <- ggplot(
+  s9b_data,
+  aes(x = condition, y = mean, colour = side, fill = side, group = side)
+) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = .20, colour = NA) +
+  geom_hline(yintercept = 0, linetype = "dashed",
+             colour = "grey65", linewidth = .45) +
+  geom_line(linewidth = .75) +
+  geom_point(size = 2.1) +
+  facet_grid(normalization ~ side) +
+  scale_colour_manual(values = s9b_colours, guide = "none") +
+  scale_fill_manual(values = s9b_colours, guide = "none") +
+  scale_x_discrete(expand = expansion(add = .25)) +
+  scale_y_continuous(breaks = c(-5, 0, 5, 10, 15)) +
+  coord_cartesian(ylim = c(-7, 15)) +
+  labs(x = "Condition", y = "Composite Dysarthria Index (%)") +
+  theme_classic(base_size = 11) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, colour = "black"),
+    axis.text.y = element_text(colour = "black"),
+    strip.background = element_rect(fill = "white", colour = "black"),
+    strip.text = element_text(colour = "black"),
+    panel.spacing = grid::unit(2, "mm")
+  )
+
+save_plot(figure_s9b, "Figure_S9b", 10, 7)
+```
+
+# Figure S11. Hemisphere testing sequence
+
+```{r figure-s11}
+
+sequence <- read_points("Figure S11", c("id", "sequence", "side", "cdi"), "cdi", "id", 46)
+language <- read_points("Figure S12", c("id", "side", "condition", "language", "raw_cdi", "cdi"),
+                        c("raw_cdi", "cdi"), "id", 331)
+check_means <- language %>% group_by(id, side) %>%
+  summarise(recomputed = mean(raw_cdi), .groups = "drop") %>%
+  inner_join(sequence, by = c("id", "side"))
+stopifnot(nrow(check_means) == 46L, max(abs(check_means$recomputed - check_means$cdi)) < 1e-8)
+sequence_summary <- mean_ci(sequence, "cdi", c("sequence", "side"))
+save_table(check_means, "Figure_S11_participant_mean_check")
+save_table(sequence_summary, "Figure_S11_means_and_95_CI")
+save_table(distinct(sequence, id, sequence) %>% count(sequence, name = "bilateral_participants"),
+           "Supplementary_Table_4_bilateral_sequence_counts")
+s11_headings <- c(
+  LEFT_FIRST = "Left hemisphere assessed first (n = 13)",
+  RIGHT_FIRST = "Right hemisphere assessed first (n = 10)"
+)
+
+s11_colours <- c(LEFT = "#3E74B6", RIGHT = "#C54850")
+
+figure_s11 <- ggplot(sequence, aes(x = side, y = cdi)) +
+  geom_hline(
+    yintercept = 0, linetype = "dashed",
+    colour = "grey72", linewidth = .5
+  ) +
+  geom_line(aes(group = id), colour = "grey78", linewidth = .6) +
+  geom_point(aes(colour = side), size = 3) +
+  geom_errorbar(
+    data = sequence_summary,
+    aes(x = side, ymin = lower, ymax = upper),
+    inherit.aes = FALSE, width = .14, linewidth = .7
+  ) +
+  geom_point(
+    data = sequence_summary,
+    aes(x = side, y = mean),
+    inherit.aes = FALSE, shape = 23, fill = "white",
+    colour = "black", size = 4, stroke = .65
+  ) +
+  facet_wrap(~sequence, nrow = 1, labeller = as_labeller(s11_headings)) +
+  scale_colour_manual(values = s11_colours, guide = "none") +
+  scale_x_discrete(
+    labels = c(LEFT = "Left hemisphere", RIGHT = "Right hemisphere"),
+    expand = expansion(add = .6)
+  ) +
+  scale_y_continuous(breaks = c(-20, -10, 0, 10)) +
+  coord_cartesian(ylim = c(-26, 13.5)) +
+  labs(x = NULL, y = "Mean Composite Dysarthria Index (%)") +
+  theme_classic(base_size = 12) +
+  theme(
+    strip.background = element_rect(fill = "white", colour = "black",
+                                    linewidth = .65),
+    strip.text = element_text(face = "bold", colour = "black"),
+    panel.spacing.x = grid::unit(3, "mm"),
+    axis.text = element_text(colour = "black")
+  )
+
+save_plot(figure_s11, "Figure_S11", 10, 5.5)
+```
+
+# Figure S12. Language-specific trajectories
+
+```{r figure-s12}
+
+language <- read_points("Figure S12", c("id", "side", "condition", "language", "raw_cdi", "cdi"),
+                        c("raw_cdi", "cdi"), "id", 331)
+language_summary <- mean_ci(language, "cdi", c("language", "condition", "side"))
+save_table(language_summary, "Figure_S12_means_and_95_CI")
+s12_colours <- c(LEFT = "#2C7FB8", RIGHT = "#C44E52")
+
+s12_data <- language_summary %>%
+  mutate(language = factor(language, levels = c("DE", "FR"),
+                           labels = c("German", "French")))
+
+figure_s12 <- ggplot(
+  s12_data,
+  aes(x = condition, y = mean, colour = side, fill = side, group = side)
+) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = .18, colour = NA) +
+  geom_hline(yintercept = 0, linetype = "dashed",
+             colour = "grey65", linewidth = .45) +
+  geom_line(linewidth = .75) +
+  geom_point(size = 2.4) +
+  facet_wrap(~language, nrow = 1) +
+  scale_colour_manual(name = "Stimulated hemisphere", values = s12_colours) +
+  scale_fill_manual(name = "Stimulated hemisphere", values = s12_colours) +
+  scale_x_discrete(
+    breaks = c("BT09", "BT06", "BT03", "OT", "AT03", "AT06", "AT09"),
+    expand = expansion(add = .25)
+  ) +
+  scale_y_continuous(breaks = c(-10, 0, 10, 20)) +
+  coord_cartesian(ylim = c(-11, 24)) +
+  labs(x = "Stimulation condition", y = "Covariate-adjusted CDI residual") +
+  theme_classic(base_size = 12) +
+  theme(
+    legend.position = "top",
+    strip.background = element_rect(fill = "white", colour = "black",
+                                    linewidth = .65),
+    strip.text = element_text(face = "bold", colour = "black"),
+    axis.text = element_text(colour = "black"),
+    panel.spacing.x = grid::unit(3, "mm")
+  )
+
+save_plot(figure_s12, "Figure_S12", 11, 5)
+```
+
+# Table 2. Ordered stimulation-condition model
+
+```{r table-2}
+table2_data <- read_points(
+  "Figure S12",
+  c("id", "side", "condition", "language", "raw_cdi", "adjusted_cdi"),
+  c("raw_cdi", "adjusted_cdi"), "id", 331
+) %>%
+  select(id, side, condition, raw_cdi)
+
+save_table(table2_data, "Table_2_analysis_input")
+
+table2_data$condition_ordered <- ordered(table2_data$condition, levels = conditions)
+contrasts(table2_data$condition_ordered) <- contr.poly(length(conditions))
+
+table2_model <- lmerTest::lmer(
+  raw_cdi ~ condition_ordered + (1 | id),
+  data = table2_data,
+  REML = TRUE
+)
+
+table2_coefficients <- coef(summary(table2_model))
+print(table2_coefficients)
+save_table(
+  data.frame(term = rownames(table2_coefficients), table2_coefficients,
+             row.names = NULL, check.names = FALSE),
+  "Table_2_ordered_condition_coefficients"
+)
+```
+
+# Supplementary Table 1
+
+```{r table-s1, eval=has_model_data}
+table_s1 <- fit_table_model(
+  cdi_unadjusted ~ side + gender + age + language + disease_duration +
+    days_since_surgery + ledd + visit + moca + time_since_last_dose +
+    contralateral_chargeperpulse + chr_amp + most_affect_side +
+    mdsupdrsIII + (1 | subject_id),
+  table_data
+)
+
+report_table_model(table_s1, "Table_S1")
+```
+
+# Supplementary Table 2
+
+```{r table-s2, eval=has_model_data}
+vif_model <- lm(
+  lme4::nobars(formula(table_s1)),
+  data = model.frame(table_s1)
+)
+
+vif_values <- car::vif(vif_model)
+table_s2 <- tibble(term = names(vif_values), VIF = as.numeric(vif_values))
+
+print(table_s2)
+save_table(table_s2, "Table_S2")
+```
+
+# Supplementary Table 3
+
+```{r table-s3, eval=has_model_data}
+bilateral_data <- table_data %>%
+  group_by(subject_id) %>%
+  filter(n_distinct(side) == 2L) %>%
+  ungroup()
+
+table_s3 <- fit_table_model(
+  cdi_unadjusted ~ condition + side * testing_sequence +
+    contralateral_chargeperpulse + (1 | subject_id),
+  bilateral_data
+)
+
+report_table_model(table_s3, "Table_S3")
+```
+
+# Supplementary Table 5
+
+```{r table-s5, eval=has_model_data}
+table_s5_pooled <- fit_table_model(
+  cdi_unadjusted ~ condition + side * language +
+    contralateral_chargeperpulse + (1 | subject_id),
+  table_data
+)
+
+language_formula <- cdi_unadjusted ~ condition + side +
+  contralateral_chargeperpulse + (1 | subject_id)
+
+table_s5_de <- fit_table_model(
+  language_formula,
+  filter(table_data, language == "DE")
+)
+
+table_s5_fr <- fit_table_model(
+  language_formula,
+  filter(table_data, language == "FR")
+)
+
+report_table_model(table_s5_pooled, "Table_S5_pooled", condition_test = TRUE)
+report_table_model(table_s5_de, "Table_S5_DE", condition_test = TRUE)
+report_table_model(table_s5_fr, "Table_S5_FR", condition_test = TRUE)
+```
+
+# Session information
+
+```{r session-information}
+writeLines(capture.output(sessionInfo()), file.path(output, "sessionInfo.txt"))
+sessionInfo()
+```
