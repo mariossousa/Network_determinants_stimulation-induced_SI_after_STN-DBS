@@ -1,4 +1,4 @@
-# RE-SPEECH analysis
+# Network determinants of stimulation-induced speech impairment after STN-DBS in Parkinson’s disease
 
 Place Analysis_source_data.Rmd and Source_data.zip in the same folder.
 Install dependencies once:
