@@ -15,4 +15,4 @@ rmarkdown::render("Analysis_source_data.Rmd")
 
 The notebook reads the individual Excel files directly from the ZIP after temporary extraction. It also accepts the previous combined workbook through the workbook parameter. Figure PDFs, CSV results and session information are saved in results/r_analysis.
 
-These files reproduce the supplied R analyses. Lead-DBS model training, imaging maps, cross-validation and permutation analyses require their original inputs and workflows.
+These files reproduce the supplied R analyses. Lead-DBS model training, imaging maps, cross-validation and permutation analyses require their original image data inputs and workflows.
